@@ -25,7 +25,8 @@ if ((url.protocol !== "https:" && !(local && url.protocol === "http:"))
   throw new Error("APP_ORIGIN 需要完整的 HTTPS 源地址，本机调试可用 HTTP。");
 }
 
-const delivery = demo || preview ? {} : createAuthDelivery(process.env);
+const legacyLogin = preview || liveTest || (!demo && process.env.ENABLE_LEGACY_LOGIN === "1");
+const delivery = legacyLogin && !preview ? createAuthDelivery(process.env) : {};
 if (liveTest && !delivery.email && !delivery.phone) {
   console.error("请在 .env.auth-test 中填好至少一个发送渠道的配置，再启动本机实测。");
   process.exit(1);
@@ -37,7 +38,7 @@ if (!localMode) mkdirSync(dirname(file), { recursive: true });
 const store = openStore(file, cities.get);
 if (demo) seedDemo(store);
 const server = createApp({
-  store, cities, demo, preview, liveTest, origin: url.origin,
+  store, cities, demo, preview, liveTest, legacyLogin, origin: url.origin,
   timeZone: process.env.SITE_TIME_ZONE || "Asia/Shanghai",
   providers: preview ? previewProviders(url.origin) : localMode ? {} : createProviders(process.env),
   delivery,

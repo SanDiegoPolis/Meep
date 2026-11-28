@@ -98,9 +98,9 @@ test("Home and residence each accept one annual schedule without losing legacy s
 
   assert.deepEqual(validate([home, residence, ...trips]).rules, [home, residence, ...trips]);
   assert.throws(() => validate([home, residence, { ...trips[0], city: null }]),
-    /请为「临时外出时段 1」选择外出城市/);
+    /请为「外出计划 1」选择外出城市/);
   assert.throws(() => validate([home, trips[0], residence, { ...trips[1], end: "invalid" }]),
-    /请为「临时外出时段 2」填写有效的起止日期/);
+    /请为「外出计划 2」填写有效的起止日期/);
   assert.throws(() => validate([home, { ...home, end: "04-01" }]), /老家最多设置一个时段/);
   assert.throws(() => validate([residence, { ...residence, end: "01-19" }]), /常驻地最多设置一个时段/);
   const legacyOnce = { ...once, kind: "residence" };
@@ -152,7 +152,7 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   });
   const server = createApp({
     store, cities: catalog, providers, geo: { city: async () => detectedCity, country: async () => ipCountry },
-    origin: site, timeZone: "Asia/Shanghai",
+    origin: site, timeZone: "Asia/Shanghai", legacyLogin: true,
     admins: new Set(["qq:mock-admin"]), clock: () => now,
   });
   server.listen(0, "127.0.0.1");
@@ -193,6 +193,7 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
 
   assert.equal((await api("map")).status, 401);
   assert.equal((await api("cities/detected")).status, 401);
+  assert.equal((await api("cities/detected", undefined, "POST", { lat: 31.22, lon: 121.46 })).status, 401);
   assert.equal((await api("session?zone=Europe%2FParis")).value.mapCountry.code, "FR");
   assert.equal((await api("session?zone=US%2FPacific")).value.mapCountry?.code, "US");
   assert.equal((await api("session?zone=UTC")).value.mapCountry, null);
@@ -231,6 +232,13 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   assert.equal((await api("cities/detected", member)).value.city.id, shanghai);
   detectedCity = null;
   assert.deepEqual((await api("cities/detected", member)).value, { city: null });
+  const atShanghai = { lat: 31.22, lon: 121.46 };
+  const fromBrowser = await api("cities/detected", member, "POST", atShanghai);
+  assert.equal(fromBrowser.status, 200);
+  assert.equal(fromBrowser.value.city.id, shanghai);
+  assert.equal((await api("cities/detected", member, "POST", { lat: 91, lon: 0 })).status, 400);
+  assert.deepEqual((await api("cities/detected", member, "POST", { lat: 0, lon: 0 })).value, { city: null });
+  assert.equal((await api("cities/detected", member, "POST", atShanghai, "https://elsewhere.example")).status, 403);
   detectedCity = shanghai;
   const storedLocation = (await api("profile", member)).value.profile;
   assert.equal(storedLocation.home.id, beijing);

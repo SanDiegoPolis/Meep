@@ -54,7 +54,7 @@ test("Loopback delivery testing uses the configured sender without exposing the 
   assert.equal(signedIn.status, 200);
   assert.match(cookie(signedIn), /^mianji_session_live_test_4180=/);
 
-  const ordinary = await loginServer(t, { origin, delivery });
+  const ordinary = await loginServer(t, { origin, delivery, legacyLogin: true });
   assert.equal((await ordinary.post("login/code/request", email)).status, 503);
   assert.equal(sent.length, 1);
 });

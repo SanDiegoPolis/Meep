@@ -20,6 +20,7 @@ export const defaultSettings = {
 const alwaysEditableKeys = ["avatar", "home", "residence"];
 const personalKeys = [...alwaysEditableKeys, ...fields.map(({ key }) => key)];
 const roleKeys = ["clubRole", "pastRole"];
+export const maxScheduleRules = 40;
 
 export function selectedClubRole(profile) {
   return roleKeys.includes(profile.roleKind) ? profile.roleKind : roleKeys.find((key) => profile[key]) ?? null;
@@ -85,28 +86,29 @@ export function validateProfile(payload, cities, previousProfile, settings) {
       : previousProfile[key] ?? "";
   }
   profile.roleKind = editableRole ?? previousProfile.roleKind ?? selectedClubRole(profile);
-  if (!Array.isArray(payload.rules) || payload.rules.length > 40) {
-    throw new HttpError(400, "最多可保存 40 个地点时段。");
+  const baseOnly = Object.hasOwn(payload, "baseRules");
+  const rulesToEdit = baseOnly ? payload.baseRules : payload.rules;
+  const keptTrips = baseOnly ? previousProfile.rules.filter((rule) => rule.kind === "trip") : [];
+  if (!Array.isArray(rulesToEdit) || rulesToEdit.length + keptTrips.length > maxScheduleRules) {
+    throw new HttpError(400, "最多可保存 " + maxScheduleRules + " 个地点时段。");
   }
-  const scheduleLabels = { home: "老家时段", residence: "常驻地时段", trip: "临时外出时段" };
+  const scheduleLabels = { home: "老家时段", residence: "常驻地时段", trip: "外出计划" };
   let tripCount = 0;
-  profile.rules = payload.rules.map((rule) => {
+  profile.rules = rulesToEdit.map((rule) => {
     if (typeof rule?.kind !== "string" || !Object.hasOwn(scheduleLabels, rule.kind)) {
       throw new HttpError(400, "请设置有效的时段地点类型。");
     }
     const { kind, annual, start, end } = rule;
     const label = kind === "trip" ? scheduleLabels.trip + " " + ++tripCount : scheduleLabels[kind];
     if (typeof annual !== "boolean") throw new HttpError(400, label + "的重复方式无效。");
-    if (kind === "trip" && annual) throw new HttpError(400, label + "需要填写具体日期。");
+    if (kind === "trip") {
+      if (baseOnly) throw new HttpError(400, "请在「外出计划」页面保存。");
+      if (annual) throw new HttpError(400, label + "需要填写具体日期。");
+      return validateTripPlan(rule, cities, label);
+    }
     const validateDate = annual ? isMonthDay : isDay;
     if (!validateDate(start) || !validateDate(end) || (!annual && start > end)) {
       throw new HttpError(400, "请为「" + label + "」填写有效的起止日期。");
-    }
-    if (kind === "trip") {
-      const message = "请为「" + label + "」选择外出城市。";
-      const city = optionalCity(rule.city, cities, message);
-      if (!city) throw new HttpError(400, message);
-      return { kind, annual, start, end, city };
     }
     if (!profile[kind]) throw new HttpError(400, "请先为「" + label + "」选择城市。");
     return { kind, annual, start, end };
@@ -121,7 +123,19 @@ export function validateProfile(payload, cities, previousProfile, settings) {
       throw new HttpError(400, label + "的时段每年重复，请填写月日。");
     }
   }
+  profile.rules.push(...keptTrips);
   return profile;
+}
+
+export function validateTripPlan(plan, cities, label = "外出计划") {
+  const { start, end } = plan ?? {};
+  if (!isDay(start) || !isDay(end) || start > end) {
+    throw new HttpError(400, "请为「" + label + "」填写有效的起止日期。");
+  }
+  const message = "请为「" + label + "」选择外出城市。";
+  const city = optionalCity(plan.city, cities, message);
+  if (!city) throw new HttpError(400, message);
+  return { kind: "trip", annual: false, start, end, city };
 }
 
 function sameDates(rule, other) {

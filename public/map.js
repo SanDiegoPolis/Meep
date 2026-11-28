@@ -6,7 +6,7 @@ const collator = new Intl.Collator("zh-CN");
 const nickname = (member) => member.nickname || "社区成员";
 
 export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) {
-  main.replaceChildren(heading("世界地图", "看看同好们此刻在哪座城市。"));
+  main.replaceChildren(heading("世界地图", "网站会保留最近一次识别到的登录城市。"));
 
   const layout = el("div", "map-layout");
   layout.innerHTML = `
@@ -58,7 +58,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       <div class="panel-heading"><h2>如何使用地图</h2></div>
       <ul class="guide-list">
         <li>${icon("pin")}<div><strong>城市级位置</strong>地图上的位置以城市为单位。</div></li>
-        <li>${icon("calendar")}<div><strong>设置地点时段</strong>为老家、常驻地和临时外出安排日期。</div></li>
+        <li>${icon("calendar")}<div><strong>设置地点时段</strong>为老家和常驻地安排时段，也可以添加外出计划。</div></li>
         <li>${icon("shield")}<div><strong>控制地图可见性</strong>设置可约状态，或选择隐身。</div></li>
       </ul>`;
     const login = el("div", "map-mask");

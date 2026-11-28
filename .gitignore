@@ -4,3 +4,5 @@
 /data/
 node_modules/
 __pycache__/
+/dist/
+/.openai/hosting.json

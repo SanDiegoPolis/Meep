@@ -1,12 +1,15 @@
 import { $, api, avatar, button, cityLabel, el, icon, notify } from "./ui.js";
 import { mountMap } from "./map.js";
 import { renderAdmin, renderProfile } from "./forms.js";
+import { renderTrips } from "./trips.js";
 
 const main = $("#main");
 const dialog = $("#location-dialog");
 let session;
 let map;
+let disposeProfile;
 let renderId = 0;
+let onboarding = false;
 
 window.addEventListener("hashchange", () => {
   if (session && location.hash !== "#main") void renderPage();
@@ -31,17 +34,20 @@ async function renderPage() {
   const id = ++renderId;
   map?.dispose();
   map = null;
+  disposeProfile?.();
+  disposeProfile = undefined;
   const requested = location.hash.slice(1);
   const viewer = session.viewer;
-  const view = viewer && requested === "profile" ? "profile"
+  const view = viewer && ["profile", "trips"].includes(requested) ? requested
     : viewer?.admin && requested === "admin" ? "admin" : "map";
+  if (view !== "profile") onboarding = false;
   renderHeader(view);
   window.scrollTo(0, 0);
-  document.title = "面基地图 · " + ({ map: "世界地图", profile: "个人资料", admin: "管理面板" })[view];
+  document.title = "面基地图 · " + ({ map: "世界地图", profile: "个人资料", trips: "外出计划", admin: "管理面板" })[view];
   if (view === "map") {
     map = mountMap(main, session, loginDemo, resetSession, async (path, credentials) => {
       await api(path, "POST", credentials);
-      await resetSession();
+      await resetSession({ newMember: path === "/api/register/password" });
       showLocationPrompt();
     });
     return;
@@ -50,14 +56,18 @@ async function renderPage() {
   try {
     const data = await api("/api/" + view);
     if (id !== renderId) return;
-    if (view === "profile") renderProfile(main, data, session, (saved) => {
+    if (view === "profile") disposeProfile = renderProfile(main, data, session, (saved) => {
       if (viewer !== session.viewer) return;
       viewer.nickname = saved.profile.nickname;
       viewer.avatar = saved.avatar;
       viewer.status = saved.profile.status;
-      if (id === renderId) renderHeader("profile");
+      if (id === renderId) {
+        onboarding = false;
+        renderHeader("profile");
+      }
       notify("资料已保存");
-    });
+    }, { onboarding, onGuideEnd: () => { onboarding = false; } });
+    else if (view === "trips") renderTrips(main, data, session.day, resetSession);
     else renderAdmin(main, data, session.fields);
   } catch (error) {
     if (id !== renderId) return;
@@ -70,7 +80,7 @@ function renderHeader(view) {
   const viewer = session.viewer;
   for (const link of document.querySelectorAll("[data-view]")) {
     const target = link.dataset.view;
-    link.hidden = (target === "profile" && !viewer) || (target === "admin" && !viewer?.admin);
+    link.hidden = (target !== "map" && !viewer) || (target === "admin" && !viewer?.admin);
     if (target === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -78,7 +88,7 @@ function renderHeader(view) {
   account.replaceChildren();
   if (session.demo) account.append(el("span", "demo-tag", "本机演示"));
   if (viewer) {
-    const label = el("a", "account");
+    const label = el("a", "account-link");
     label.href = "#profile";
     label.append(avatar(viewer, "tiny-avatar"), el("span", "account-name", viewer.nickname || "我的资料"));
     const logout = button("退出", "button quiet small");
@@ -120,9 +130,10 @@ async function loginDemo(account, actions) {
   }
 }
 
-async function resetSession() {
+async function resetSession({ newMember = false } = {}) {
   session = await readSession();
-  history.replaceState(null, "", "/#map");
+  onboarding = newMember && Boolean(session.viewer);
+  history.replaceState(null, "", onboarding ? "/#profile" : "/#map");
   await renderPage();
 }
 

@@ -76,7 +76,8 @@ export function cityLabel(city) {
 
 export function heading(title, subtitle) {
   const node = el("section", "hero");
-  node.append(el("h1", "", title), el("p", "", subtitle));
+  node.append(el("h1", "", title));
+  if (subtitle) node.append(el("p", "", subtitle));
   return node;
 }
 

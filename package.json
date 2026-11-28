@@ -1,6 +1,6 @@
 {
   "name": "mianji-map",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,6 +11,10 @@
     "demo": "node server/main.js --demo",
     "auth:preview": "node server/main.js --auth-preview",
     "auth:live-test": "node --env-file=.env.auth-test server/main.js --auth-live-test",
-    "test": "node --test --test-isolation=none"
+    "test": "node --test --test-isolation=none",
+    "build:sites": "node scripts/build-sites.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.4"
   }
 }

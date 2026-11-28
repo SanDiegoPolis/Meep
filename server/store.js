@@ -1,4 +1,5 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { digest, nonce, validNonce } from "./tokens.js";
 import { DatabaseSync } from "node:sqlite";
 import { activeOverride, scheduledCity } from "./location.js";
 import { defaultSettings, HttpError, initialProfile } from "./profile.js";
@@ -6,9 +7,7 @@ import { defaultSettings, HttpError, initialProfile } from "./profile.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PROMPT_MS = 10 * 60 * 1000;
 
-export const nonce = () => randomBytes(32).toString("base64url");
-export const digest = (value) => createHash("sha256").update(value).digest("hex");
-export const validNonce = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+export { digest, nonce, validNonce } from "./tokens.js";
 
 const bindingConflict = () => new HttpError(409, "该登录方式已绑定到账号，无法重复绑定。");
 
@@ -154,7 +153,8 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
   const linkedSubject = db.prepare("SELECT subject FROM linked_oauth WHERE user_id = ? AND provider = ?");
   const contacts = db.prepare(`
     SELECT identifier FROM verified_identifiers WHERE user_id = ?
-    UNION SELECT identifier FROM password_identifiers WHERE user_id = ?
+    UNION SELECT identifier FROM password_identifiers
+      WHERE user_id = ? AND (instr(identifier, '@') > 0 OR substr(identifier, 1, 1) = '+')
   `);
 
   function oauthSubject(user, provider) {
@@ -217,6 +217,24 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     });
   }
 
+  function insertPasswordAccount(identifiers, hash, profile = initialProfile()) {
+    const id = randomUUID();
+    insertAccount.run(id, "password", id, null, JSON.stringify(profile), null);
+    db.prepare("INSERT INTO password_credentials VALUES (?, ?)").run(id, hash);
+    const insertIdentifier = db.prepare("INSERT INTO password_identifiers VALUES (?, ?)");
+    for (const identifier of identifiers) insertIdentifier.run(identifier, id);
+    return id;
+  }
+
+  function registerUsername({ username, nickname, hash }, observation, now, day, previousToken) {
+    return transaction(() => {
+      if (passwordCredential.get(username)) throw new HttpError(409, "该用户名已被使用。");
+      const profile = { ...initialProfile(nickname), status: "available" };
+      const id = insertPasswordAccount([username], hash, profile);
+      return recordSignIn(account(accountById.get(id)), null, observation, now, day, previousToken);
+    });
+  }
+
   function signInVerified(identifier, observation, now, day, previousToken) {
     return transaction(() => {
       const existing = verifiedIdentifier.get(identifier);
@@ -233,6 +251,7 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
   return {
     settings,
     signIn,
+    registerUsername,
     signInVerified,
     bindings,
     oauthSubject,
@@ -264,18 +283,13 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
         if (identifiers.some((identifier) => passwordCredential.get(identifier) || verifiedIdentifier.get(identifier))) {
           throw new Error("该邮箱或手机号已开通。");
         }
-        const id = randomUUID();
-        insertAccount.run(id, "password", id, null, JSON.stringify(initialProfile()), null);
-        db.prepare("INSERT INTO password_credentials VALUES (?, ?)").run(id, hash);
-        const insertIdentifier = db.prepare("INSERT INTO password_identifiers VALUES (?, ?)");
-        for (const identifier of identifiers) insertIdentifier.run(identifier, id);
-        return id;
+        return insertPasswordAccount(identifiers, hash);
       });
     },
     resetPassword(identifier, hash) {
       return transaction(() => {
         const credential = passwordCredential.get(identifier);
-        if (!credential) throw new Error("该邮箱或手机号尚未开通。");
+        if (!credential) throw new Error("找不到对应的密码账号。");
         db.prepare("UPDATE password_credentials SET hash = ? WHERE user_id = ?").run(hash, credential.user_id);
         db.prepare("DELETE FROM sessions WHERE user_id = ?").run(credential.user_id);
         return credential.subject;

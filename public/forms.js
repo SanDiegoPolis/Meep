@@ -1,13 +1,14 @@
 import { $, api, avatar, button, cityLabel, el, heading, icon, iconButton, notify, statusLabels, statusPill } from "./ui.js";
 import { bindingCodeForm } from "./login.js";
+import { startProfileTour } from "./profile-tour.js";
 
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
-export function renderProfile(main, data, session, onSaved) {
+export function renderProfile(main, data, session, onSaved, { onboarding = false, onGuideEnd } = {}) {
   const form = el("form");
   form.id = "profile-form";
   const { header, submit, errorLine } = saveHeader(form.id, "保存资料",
-    heading("个人资料", "设置你的地图状态、城市时段和成员资料。"));
+    heading("个人资料"));
   form.innerHTML = `
     <div class="form-layout">
       <div class="stack">
@@ -18,11 +19,9 @@ export function renderProfile(main, data, session, onSaved) {
         </section>
         <section class="panel">
           <div class="panel-heading"><h2>地点与时段</h2></div>
-          <p class="hint">临时外出优先。同一优先级重叠时，后添加的优先。</p>
+          <p class="hint">外出计划优先。同一优先级重叠时，后添加的优先。</p>
           <div class="form-grid base-cities"></div>
-          <section class="trip-schedules" aria-labelledby="trip-schedules-heading">
-            <h3 id="trip-schedules-heading">临时外出</h3>
-          </section>
+          <div class="form-actions"><a class="button secondary small" href="#trips">管理外出计划</a></div>
         </section>
       </div>
       <aside class="panel">
@@ -35,6 +34,7 @@ export function renderProfile(main, data, session, onSaved) {
 
   const { profile, settings } = data;
   const editableFields = session.fields.filter(({ key }) => settings.visibility[key]);
+  let guide;
   const roles = editableFields.filter(({ key }) => key === "clubRole" || key === "pastRole");
   const roleGroup = el("div", "field");
   const roleHeader = el("div", "label role-header");
@@ -71,7 +71,7 @@ export function renderProfile(main, data, session, onSaved) {
   showAvatar(data.avatar);
   const choose = button("上传头像", "button secondary small");
   const sync = button("同步 QQ 头像", "button secondary small");
-  const canSync = session.providers.qq && !session.codeLogin.preview;
+  const canSync = session.qqAvatar;
   sync.disabled = !canSync;
   const file = el("input");
   file.type = "file";
@@ -84,7 +84,7 @@ export function renderProfile(main, data, session, onSaved) {
   avatarError.setAttribute("role", "alert");
   photo.append(photoHeader, avatarRow, el("p", "hint", "支持 5 MB 以内的 JPG、PNG 或 WebP，点击保存资料后生效。"),
     el("p", "hint", canSync ? "同步会跳转到 QQ 授权，请先保存其他编辑。"
-      : session.codeLogin.preview ? "预览环境仅使用模拟 QQ 账号。" : "本站启用 QQ 登录后可同步 QQ 头像。"),
+      : session.codeLogin.preview ? "预览环境仅使用模拟 QQ 账号。" : "本站配置 QQ 授权后可同步 QQ 头像。"),
     avatarError);
   details.append(photo);
   for (const { key, label, maxLength } of editableFields) {
@@ -149,14 +149,14 @@ export function renderProfile(main, data, session, onSaved) {
   $(".label", residence.node).append(visibilityControl("residence", "常驻地"));
   const calendar = monthDayPicker(session.day);
   const rules = [];
+  const savedTripCount = profile.rules.filter(({ kind }) => kind === "trip").length;
   const scheduleGroups = {
     home: scheduleGroup("home", "添加老家时段", home.node),
     residence: scheduleGroup("residence", "添加常驻地时段", residence.node),
-    trip: scheduleGroup("trip", "添加外出时段"),
   };
   $(".base-cities", form).append(scheduleGroups.home.node, scheduleGroups.residence.node);
-  $(".trip-schedules", form).append(scheduleGroups.trip.node);
-  profile.rules.forEach(appendRule);
+  profile.rules.filter(({ kind }) => kind !== "trip").forEach(appendRule);
+  updateScheduleControls();
 
   const statuses = $(".status-options", form);
   for (const key of Object.keys(statusLabels)) {
@@ -201,9 +201,10 @@ export function renderProfile(main, data, session, onSaved) {
       setBusy(false);
     }
   });
+  form.addEventListener("invalid", () => guide?.finish(), true);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || (guide && !guide.atLastStep())) return;
     setBusy(true);
     errorLine.textContent = "";
     try {
@@ -212,22 +213,43 @@ export function renderProfile(main, data, session, onSaved) {
       const visibility = Object.fromEntries([...visibilityControls].filter(([, control]) => !control.disabled)
         .map(([key, control]) => [key, control.checked]));
       const saved = await api("/api/profile", "PUT", {
-        ...values, roleKind, home: home.value(), residence: residence.value(), rules: rules.map((rule) => rule.value()),
+        ...values, roleKind, home: home.value(), residence: residence.value(), baseRules: rules.map((rule) => rule.value()),
         visibility, avatarUpload,
       });
       avatarUpload = undefined;
       avatarError.textContent = "";
       showAvatar(saved.avatar);
       updateCurrent(saved);
+      guide?.finish();
       onSaved(saved);
     } catch (error) {
+      guide?.finish();
       errorLine.textContent = error.message;
     } finally {
       setBusy(false);
     }
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
-  main.replaceChildren(header, accountBindings(data.bindings, session), form, account, calendar.dialog);
+  const content = session.legacyLogin ? [accountBindings(data.bindings, session), form] : [form];
+  main.replaceChildren(header, ...content, account, calendar.dialog);
+  if (onboarding) {
+    const field = (name) => $("#profile-" + name, form)?.closest(".field");
+    guide = startProfileTour([
+      [field("nickname"), "设置昵称", "可以沿用注册时的用户名，也可以改成大家熟悉的称呼。"],
+      [field("school"), "填写学校", "填上学校名称，方便同校成员认出你。"],
+      [field("bio"), "介绍自己", "写一句自我介绍，或者说说你感兴趣的活动。"],
+      [residence.node, "选择常驻地", "搜索常驻城市并选中结果，也可以使用当前定位。"],
+      [statuses, "选择地图状态", "可选「随时可约」「请勿打扰」或「隐身」。"],
+      [submit, "保存资料", "保存刚才填写的内容，完成引导。"],
+    ], {
+      onSave: () => form.requestSubmit(submit),
+      onFinish() {
+        guide = undefined;
+        onGuideEnd?.();
+      },
+    });
+  }
+  return () => guide?.dispose();
 
   function scheduleGroup(kind, label, city) {
     const node = el("div", "schedule-group");
@@ -236,20 +258,16 @@ export function renderProfile(main, data, session, onSaved) {
     add.insertAdjacentHTML("afterbegin", icon("plus"));
     const actions = el("div", "form-actions");
     actions.append(add);
-    if (city) node.append(city);
-    const warning = city ? el("p", "hint", "编辑旧时段时，请只保留一条。") : null;
-    if (warning) {
-      warning.hidden = true;
-      node.append(warning);
-    }
-    node.append(list, actions);
+    const warning = el("p", "hint", "编辑旧时段时，请只保留一条。");
+    warning.hidden = true;
+    node.append(city, warning, list, actions);
     add.addEventListener("click", () => appendRule({ kind }).firstControl.focus());
     return { node, list, add, actions, warning };
   }
 
   function appendRule(initial) {
     const group = scheduleGroups[initial.kind];
-    const rule = scheduleRow(initial, session.day, calendar.open, () => {
+    const rule = baseScheduleRow(initial, session.day, calendar.open, () => {
       rules.splice(rules.indexOf(rule), 1);
       rule.node.remove();
       updateScheduleControls();
@@ -262,15 +280,11 @@ export function renderProfile(main, data, session, onSaved) {
   }
 
   function updateScheduleControls() {
-    const counts = { home: 0, residence: 0, trip: 0 };
-    for (const rule of rules) {
-      counts[rule.kind]++;
-      if (rule.title) rule.title.textContent = "临时外出时段 " + counts[rule.kind];
-    }
     for (const [kind, group] of Object.entries(scheduleGroups)) {
-      group.actions.hidden = kind !== "trip" && counts[kind] > 0;
-      if (group.warning) group.warning.hidden = counts[kind] < 2;
-      group.add.disabled = rules.length >= 40;
+      const count = rules.filter((rule) => rule.kind === kind).length;
+      group.actions.hidden = count > 0;
+      group.warning.hidden = count < 2;
+      group.add.disabled = rules.length + savedTripCount >= 40;
     }
   }
 
@@ -290,6 +304,7 @@ export function renderProfile(main, data, session, onSaved) {
   function setBusy(busy) {
     submit.disabled = choose.disabled = busy;
     sync.disabled = busy || !canSync;
+    guide?.setBusy(busy);
   }
 
   function visibilityControl(key, label) {
@@ -483,7 +498,7 @@ function saveHeader(formId, label, title) {
   return { header, submit, errorLine };
 }
 
-function labeled(label, control) {
+export function labeled(label, control) {
   const field = el("label", "field");
   const name = el("span", "label", label);
   field.append(name, control);
@@ -501,40 +516,25 @@ function select(options, value) {
   return control;
 }
 
-function scheduleRow(initial, day, openCalendar, remove) {
+function baseScheduleRow(initial, day, openCalendar, remove) {
   const { kind } = initial;
-  const trip = kind === "trip";
-  const annual = !trip && initial.annual !== false;
+  const annual = initial.annual !== false;
   const date = annual ? day.slice(5) : day;
-  const node = el("section", trip ? "schedule" : "schedule base-schedule");
-  const title = trip ? el("h4") : null;
+  const node = el("section", "schedule base-schedule");
   const close = iconButton("删除此时段", "close");
   close.addEventListener("click", remove);
   const grid = el("div", "form-grid");
   const start = dateField("开始日期", initial.start ?? date);
   const end = dateField("结束日期", initial.end ?? date);
-  const city = trip ? cityPicker("外出城市", initial.city) : null;
-  if (city) {
-    const rowHeading = el("div", "panel-heading");
-    rowHeading.append(title, close);
-    node.append(rowHeading);
-    city.node.classList.add("field-wide");
-    grid.append(city.node);
-  } else {
-    const mode = el("div", "base-schedule-mode field-wide field");
-    mode.append(el("p", "hint", annual
-      ? "每年重复。按月日填写，如 12-20 到 01-10（跨年）。"
-      : "旧单次时段，删除后可重新设置为每年重复。"), close);
-    grid.append(mode);
-  }
-  grid.append(start.field, end.field);
+  const mode = el("div", "base-schedule-mode field-wide field");
+  mode.append(el("p", "hint", annual
+    ? "每年重复。按月日填写，如 12-20 到 01-10（跨年）。"
+    : "旧单次时段，删除后可重新设置为每年重复。"), close);
+  grid.append(mode, start.field, end.field);
   node.append(grid);
   return {
-    node, title, kind, firstControl: (city && $("input", city.node)) || start.input,
-    value: () => ({
-      kind, annual, start: start.input.value.trim(), end: end.input.value.trim(),
-      ...(city ? { city: city.value(title.textContent) } : {}),
-    }),
+    node, kind, firstControl: start.input,
+    value: () => ({ kind, annual, start: start.input.value.trim(), end: end.input.value.trim() }),
   };
 
   function dateField(label, value) {
@@ -542,7 +542,7 @@ function scheduleRow(initial, day, openCalendar, remove) {
     input.type = annual ? "text" : "date";
     input.value = value;
     input.required = true;
-    input.readOnly = !trip && !annual;
+    input.readOnly = !annual;
     if (annual) {
       input.placeholder = "MM-DD";
       input.pattern = "[0-9]{2}-[0-9]{2}";
@@ -616,7 +616,41 @@ function monthDayPicker(day) {
   }
 }
 
-function cityPicker(label, initial, { useLocation = false } = {}) {
+function browserPosition(signal) {
+  if (signal.aborted) return Promise.resolve({});
+  if (!globalThis.isSecureContext) return Promise.resolve({ message: "请通过 HTTPS 打开网站以使用定位。" });
+  const policy = document.permissionsPolicy ?? document.featurePolicy;
+  if (policy?.allowsFeature?.("geolocation") === false) {
+    return Promise.resolve({ message: window.top === window
+      ? "当前页面的权限策略阻止了定位。"
+      : "内嵌页面无法定位，请在浏览器独立标签页打开网站。" });
+  }
+  if (!navigator.geolocation) return Promise.resolve({ message: "当前浏览器不支持定位。" });
+
+  return new Promise((resolve) => {
+    const cancel = () => finish({});
+    function finish(value) {
+      signal.removeEventListener("abort", cancel);
+      resolve(value);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      const { latitude, longitude, accuracy } = coords;
+      finish(accuracy <= 40_000 ? { position: {
+        lat: Math.round(latitude * 100) / 100,
+        lon: Math.round(longitude * 100) / 100,
+      } } : { message: "浏览器定位精度不足，无法判断所在城市。" });
+    }, ({ code }) => {
+      finish({ message: {
+        1: "定位权限被拒绝，请检查浏览器和系统的定位权限。",
+        2: "浏览器暂时无法获取设备位置。",
+        3: "浏览器定位超时，请重试。",
+      }[code] ?? "浏览器未能获取设备位置。" });
+    }, { timeout: 12_000, maximumAge: 60_000 });
+  });
+}
+
+export function cityPicker(label, initial, { useLocation = false, onChange } = {}) {
   const node = el("div", "field city-picker");
   const content = el("div");
   node.append(el("span", "label", label), content);
@@ -638,17 +672,26 @@ function cityPicker(label, initial, { useLocation = false } = {}) {
       const request = new AbortController();
       locationRequest = request;
       locate.disabled = true;
-      locationStatus.textContent = "正在识别城市…";
+      locationStatus.textContent = "正在获取浏览器位置…";
       try {
-        const { city } = await api("/api/cities/detected", "GET", undefined, request.signal);
-        if (request.signal.aborted || !node.isConnected) return;
+        const { signal } = request;
+        const { position, message } = await browserPosition(signal);
+        if (signal.aborted || !node.isConnected) return;
+        const browserCity = position ? (await api("/api/cities/detected", "POST", position, signal)).city : null;
+        if (signal.aborted || !node.isConnected) return;
+        let city = browserCity;
         if (!city) {
-          locationStatus.textContent = "未能识别到城市，请手动搜索。";
+          locationStatus.textContent = "正在根据网络识别城市…";
+          ({ city } = await api("/api/cities/detected", "GET", undefined, signal));
+        }
+        if (signal.aborted || !node.isConnected) return;
+        if (!city) {
+          locationStatus.textContent = (message ?? "定位结果附近未匹配到城市。") + "也可以手动搜索城市。";
           return;
         }
         selected = city;
         showChoice();
-        locationStatus.textContent = "已填入当前城市。";
+        locationStatus.textContent = browserCity ? "已填入附近城市，请核对。" : "已按网络位置填入城市，请核对。";
       } catch (error) {
         if (!request.signal.aborted) locationStatus.textContent = error.status === 401
           ? error.message : "定位查询失败，请重试或手动搜索。";
@@ -662,6 +705,7 @@ function cityPicker(label, initial, { useLocation = false } = {}) {
   else showSearch();
   return {
     node,
+    choice: () => input?.isConnected && input.value.trim() ? null : selected,
     value(context = label) {
       if (locationRequest && !locationRequest.signal.aborted) {
         throw new Error("「" + label + "」正在获取定位，请稍候。");
@@ -688,6 +732,7 @@ function cityPicker(label, initial, { useLocation = false } = {}) {
       cancelLocation();
       selected = null;
       showSearch(true);
+      onChange?.();
     });
     box.append(el("span", "", cityLabel(selected)), change, clear);
     content.replaceChildren(box);
@@ -717,6 +762,7 @@ function cityPicker(label, initial, { useLocation = false } = {}) {
       pending?.abort();
       options.hidden = true;
       options.replaceChildren();
+      onChange?.();
       const query = search.value.trim();
       if (query) timer = setTimeout(() => searchCities(query), 180);
     });
@@ -730,8 +776,10 @@ function cityPicker(label, initial, { useLocation = false } = {}) {
       if (event.key === "Escape") {
         clearTimeout(timer);
         pending?.abort();
-        if (selected) showChoice(true);
-        else options.hidden = true;
+        if (selected) {
+          showChoice(true);
+          onChange?.();
+        } else options.hidden = true;
       }
     });
     content.onfocusout = (event) => {
@@ -761,6 +809,7 @@ function cityPicker(label, initial, { useLocation = false } = {}) {
             cancelLocation();
             selected = city;
             showChoice(true);
+            onChange?.();
           });
           return choice;
         });

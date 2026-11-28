@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { HttpError } from "./profile.js";
 
 const maxBytes = 96 * 1024;

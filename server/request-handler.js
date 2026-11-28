@@ -1,0 +1,424 @@
+import { Buffer } from "node:buffer";
+import { avatarBase64Limit, decodeAvatar } from "./avatar.js";
+import { activeOverride, calendar, mapCity } from "./location.js";
+import { fields, HttpError, maxScheduleRules, personalVisibility, publicFields, selectedClubRole, validateProfile, validateSettings, validateTripPlan } from "./profile.js";
+import { digest, nonce, validNonce } from "./tokens.js";
+import { demoLogins, previewAuthorization } from "./demo.js";
+import { passwordAuthentication } from "./password.js";
+import { createVerification } from "./verification.js";
+
+export function createRequestHandler({
+  store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
+  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest, clock = Date.now,
+}) {
+  const today = calendar(timeZone);
+  const secure = origin.startsWith("https:");
+  const passwords = passwordAuthentication(store);
+  const appUrl = new URL(origin);
+  const local = appUrl.protocol === "http:" && appUrl.hostname === "127.0.0.1";
+  const localPreview = local && preview;
+  const localLiveTest = local && liveTest && !localPreview;
+  const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
+    && !demo && !preview && !liveTest;
+  const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
+  const cookieSuffix = localPreview || localLiveTest ? (localPreview ? "_preview_" : "_live_test_") + (appUrl.port || "80") : "";
+  const cookiePrefix = secure ? "__Host-" : "";
+  const sessionCookie = cookiePrefix + "mianji_session" + cookieSuffix;
+  const oauthCookie = cookiePrefix + "mianji_oauth" + cookieSuffix;
+  return async (req, res) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Permissions-Policy", "geolocation=(self), camera=(), microphone=()");
+    res.setHeader("Content-Security-Policy",
+      "default-src 'self'; img-src 'self' https: data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const url = new URL(req.url, origin);
+      if (url.origin !== origin) throw new HttpError(400, "请求地址无效。");
+      const path = url.pathname;
+      const method = req.method;
+      if (assets.has(path) && (method === "GET" || method === "HEAD")) {
+        const asset = assets.get(path);
+        res.writeHead(200, { "Content-Type": asset.type });
+        return res.end(method === "HEAD" ? undefined : asset.data);
+      }
+
+      const token = cookieValue(req, sessionCookie);
+      const now = clock();
+      const day = today(now);
+      const auth = /^\/auth\/(qq|mua)\/(start|callback)$/.exec(path);
+      if (method === "GET" && auth) return await oauth(req, res, url, auth[1], auth[2], token, now);
+      const testAuth = /^\/auth\/preview\/(qq|mua)$/.exec(path);
+      if (verification.preview && method === "GET" && testAuth) {
+        const state = url.searchParams.get("state");
+        if (!validNonce(state)) throw new HttpError(400, "演示授权地址无效。");
+        return previewAuthorization(res, testAuth[1], state);
+      }
+
+      if (path.startsWith("/api/") && method !== "GET" && req.headers.origin !== origin) {
+        throw new HttpError(403, "请从本站页面提交请求。");
+      }
+      if (demo && method === "POST" && path === "/api/demo") {
+        const { account } = await body(req);
+        if (typeof account !== "string" || !Object.hasOwn(demoLogins, account)) {
+          throw new HttpError(400, "请选择演示账号。");
+        }
+        setSession(res, await store.signIn({
+          provider: "demo", subject: account, nickname: "", avatar: null,
+        }, demoLogins[account].city, now, day, token));
+        return json(res, { ok: true });
+      }
+      if (method === "POST" && (path === "/api/login/code/request" || path === "/api/login/code/verify")) {
+        if (!legacyLogin) throw new HttpError(404, "验证码登录暂未启用。");
+        if (secure && req.headers["x-forwarded-proto"] !== "https") {
+          throw new HttpError(403, "请通过 HTTPS 登录。");
+        }
+        const payload = await body(req, 4096);
+        if (path.endsWith("/request")) return json(res, await verification.send(payload));
+
+        const identifier = verification.verify(payload);
+        const city = await geo.city(req);
+        const signedAt = clock();
+        setSession(res, await store.signInVerified(identifier, city, signedAt, today(signedAt), token));
+        return json(res, { ok: true });
+      }
+      if (method === "POST" && (path === "/api/login/password" || path === "/api/register/password")) {
+        if (secure && req.headers["x-forwarded-proto"] !== "https") {
+          throw new HttpError(403, "请通过 HTTPS 登录或注册。");
+        }
+        const credentials = await body(req, 4096);
+        if (path === "/api/register/password") {
+          if (!usernameLogin) throw new HttpError(404, "用户名注册暂未启用。");
+          const registration = await passwords.register(credentials, clock(), req.authAddress);
+          const city = await geo.city(req);
+          const signedAt = clock();
+          setSession(res, await store.registerUsername(registration, city, signedAt, today(signedAt), token));
+          return json(res, { ok: true }, 201);
+        }
+        if (Object.hasOwn(credentials, "username")) {
+          if (!usernameLogin) throw new HttpError(404, "用户名登录暂未启用。");
+        } else if (demo || !legacyLogin || !await store.hasPasswordAccounts()) {
+          throw new HttpError(404, "邮箱或手机号密码登录暂未启用。");
+        }
+        const identity = await passwords.verify(credentials, clock());
+        const city = await geo.city(req);
+        const signedAt = clock();
+        setSession(res, await store.signIn(identity, city, signedAt, today(signedAt), token));
+        return json(res, { ok: true });
+      }
+
+      const context = await store.getSession(token, now);
+      const account = context?.account;
+      const admin = account && (admins.has(accountKey(account)) || (demo && account.subject === "admin"));
+      if (method === "GET" && path === "/api/session") {
+        const ipCountry = await geo.country(req);
+        const ownCity = account && displayedCity(account, day, now);
+        const mapCountry = cities.countryView(ipCountry) ?? cities.countryView(ownCity?.cc)
+          ?? cities.countryView(cities.countryAtTimeZone(url.searchParams.get("zone")));
+        const pending = context && store.prompt(context, day, now);
+        return json(res, {
+          demo, legacyLogin,
+          providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
+          qqAvatar: Boolean(providers.qq) && !localPreview,
+          usernameLoginOrigin: usernameLogin ? origin : null,
+          passwordLoginOrigin: !demo && legacyLogin && await store.hasPasswordAccounts() ? origin : null,
+          codeLogin: { ...verification.enabled, preview: verification.preview, liveTest: localLiveTest, origin },
+          fields, day, timeZone, mapCountry,
+          viewer: account ? {
+            id: account.id, nickname: account.profile.nickname, avatar: account.display_avatar,
+            status: account.profile.status, admin: Boolean(admin),
+          } : null,
+          prompt: pending ? {
+            observed: cities.get(pending.observed), expected: cities.get(pending.expected),
+            days: (await store.settings()).overrideDays,
+          } : null,
+        });
+      }
+      if (!path.startsWith("/api/")) throw new HttpError(404, "页面不存在。");
+      if (!context) throw new HttpError(401, "请先登录。");
+
+      if (method === "POST" && path === "/api/logout") {
+        await store.signOut(token);
+        res.setHeader("Set-Cookie", cookie(sessionCookie, "", 0));
+        return json(res, { ok: true });
+      }
+      if (method === "POST" && path === "/api/avatar/qq/start") {
+        if (!providers.qq) throw new HttpError(503, "本站还未启用 QQ 授权。");
+        return json(res, { url: await startOAuth(req, res, "qq", now, { avatarSession: context.session.token_hash }) });
+      }
+      const bindingProvider = /^\/api\/bindings\/(qq|mua)\/start$/.exec(path)?.[1];
+      if (method === "POST" && (bindingProvider || path === "/api/bindings/code/request" || path === "/api/bindings/code/verify")) {
+        if (!legacyLogin) throw new HttpError(404, "账号绑定暂未启用。");
+        if (secure && req.headers["x-forwarded-proto"] !== "https") {
+          throw new HttpError(403, "请通过 HTTPS 绑定账号。");
+        }
+        if (bindingProvider) {
+          if (!providers[bindingProvider]) throw new HttpError(503, "本站尚未开通此登录方式。");
+          return json(res, {
+            url: await startOAuth(req, res, bindingProvider, now, { bindSession: context.session.token_hash }),
+          });
+        }
+        const payload = await body(req, 4096);
+        const current = await store.getSession(token, clock());
+        if (!current) throw new HttpError(401, "请重新登录后再绑定。");
+        const bindSession = current.session.token_hash;
+        if (path.endsWith("/request")) return json(res, await verification.send(payload, bindSession));
+        const identifier = verification.verify(payload, bindSession);
+        return json(res, { bindings: await store.bindContact(current.account, payload.channel, identifier) });
+      }
+      const avatar = /^\/api\/avatars\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/.exec(path);
+      if (method === "GET" && avatar) {
+        const owner = await store.uploadedAvatar(avatar[1], avatar[2]);
+        if (!owner || (account.id !== owner.id && (
+          owner.profile.status === "hidden" || !personalVisibility(owner.profile).avatar
+          || !displayedCity(owner, day, now)
+        ))) throw new HttpError(404, "头像不存在。");
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Cross-Origin-Resource-Policy": "same-origin" });
+        return res.end(owner.image);
+      }
+      if (method === "GET" && path === "/api/map") {
+        const settings = await store.settings();
+        const members = (await store.visibleAccounts()).flatMap((user) => {
+          const city = displayedCity(user, day, now);
+          if (!city) return [];
+          return [{
+            id: user.id, city,
+            ...publicFields(user.profile, settings, cities, user.display_avatar),
+          }];
+        });
+        return json(res, { members });
+      }
+      if (method === "GET" && path === "/api/cities") {
+        const query = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
+        return json(res, { cities: query ? cities.search(query) : [] });
+      }
+      if (method === "GET" && path === "/api/cities/detected") {
+        const detected = demo ? demoLogins[account.subject]?.city : await geo.city(req);
+        return json(res, { city: cities.get(detected) ?? null });
+      }
+      if (method === "POST" && path === "/api/cities/detected") {
+        const { lat, lon } = await body(req, 4096);
+        if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) {
+          throw new HttpError(400, "定位坐标无效。");
+        }
+        return json(res, { city: cities.nearest(lat, lon) });
+      }
+      if (path === "/api/trips") {
+        if (method === "GET") return json(res, ownTrips(account));
+        if (method === "POST" || method === "DELETE") {
+          const { revision, index, plan } = await body(req, 4096);
+          const savedAt = clock();
+          const current = (await store.getSession(token, savedAt))?.account;
+          if (!current) throw new HttpError(401, "请先登录。");
+          const trips = current.profile.rules.filter((rule) => rule.kind === "trip");
+          if (revision !== tripRevision(trips)) {
+            throw new HttpError(409, "外出计划已更新，请刷新页面后再试。");
+          }
+          if (method === "POST" && index === undefined) {
+            if (current.profile.rules.length >= maxScheduleRules) {
+              throw new HttpError(400, "最多可保存 " + maxScheduleRules + " 个地点时段。");
+            }
+            trips.push(validateTripPlan(plan, cities));
+          } else {
+            if (!Number.isInteger(index) || index < 0 || index >= trips.length) {
+              throw new HttpError(400, "请选择要修改的外出计划。");
+            }
+            if (method === "DELETE") trips.splice(index, 1);
+            else trips[index] = validateTripPlan(plan, cities);
+          }
+          const baseRules = current.profile.rules.filter((rule) => rule.kind !== "trip");
+          const profile = { ...current.profile, rules: [...baseRules, ...trips] };
+          const saved = await store.saveProfile(current.id, profile, today(savedAt), undefined, current.profileSnapshot);
+          return json(res, ownTrips(saved));
+        }
+      }
+      if (path === "/api/profile") {
+        if (method === "GET") return json(res, await ownProfile(account, day, now));
+        if (method === "PUT") {
+          const payload = await body(req, 48 * 1024 + avatarBase64Limit);
+          const savedAt = clock();
+          const current = (await store.getSession(token, savedAt))?.account;
+          if (!current) throw new HttpError(401, "请先登录。");
+          const profile = validateProfile(payload, cities, current.profile, await store.settings());
+          const savedDay = today(savedAt);
+          const saved = await store.saveProfile(current.id, profile, savedDay, decodeAvatar(payload.avatarUpload), current.profileSnapshot);
+          return json(res, await ownProfile(saved, savedDay, savedAt));
+        }
+      }
+      if (method === "POST" && path === "/api/prompt") {
+        const { accepted } = await body(req);
+        if (typeof accepted !== "boolean") throw new HttpError(400, "请选择是否更新地点。");
+        const answeredAt = clock();
+        await store.answerPrompt(token, accepted, today(answeredAt), answeredAt);
+        return json(res, { ok: true });
+      }
+      if (method === "DELETE" && path === "/api/override") {
+        await store.endOverride(account.id);
+        return json(res, { ok: true });
+      }
+      if (path === "/api/admin" && ["GET", "PUT"].includes(method)) {
+        if (!admin) throw new HttpError(403, "需要管理员权限。");
+        if (method === "PUT") {
+          const payload = await body(req);
+          if (!await store.getSession(token, clock())) throw new HttpError(401, "请先登录。");
+          await store.saveSettings(validateSettings(payload, await store.settings()));
+        }
+        return json(res, await store.settings());
+      }
+      throw new HttpError(404, "请求的功能不存在。");
+    } catch (error) {
+      if (error instanceof HttpError) return json(res, { error: error.message }, error.status);
+      console.error("面基地图处理请求失败", error.name, error.code ?? "");
+      return json(res, { error: "请求处理失败，请稍后再试。" }, 500);
+    }
+  };
+
+  function displayedCity(account, day, now) {
+    return cities.get(mapCity(account, day, now, cities.get));
+  }
+
+  function ownTrips(account) {
+    const trips = account.profile.rules.filter((rule) => rule.kind === "trip");
+    return {
+      revision: tripRevision(trips),
+      canAdd: account.profile.rules.length < maxScheduleRules,
+      trips: trips.map(({ city, start, end }) => ({ city: cities.get(city), start, end })),
+    };
+  }
+
+  async function ownProfile(account, day, now) {
+    const override = activeOverride(account, now, cities.get);
+    return {
+      profile: {
+        ...account.profile,
+        roleKind: selectedClubRole(account.profile),
+        visibility: personalVisibility(account.profile),
+        home: cities.get(account.profile.home),
+        residence: cities.get(account.profile.residence),
+        rules: account.profile.rules.map((rule) => rule.kind === "trip"
+          ? { ...rule, city: cities.get(rule.city) } : rule),
+      },
+      accountKey: accountKey(account),
+      bindings: await store.bindings(account),
+      avatar: account.display_avatar,
+      current: displayedCity(account, day, now),
+      override: override ? { city: cities.get(override.city), expiresAt: override.expiresAt } : null,
+      settings: await store.settings(),
+    };
+  }
+
+  function cookie(key, value, age) {
+    return key + "=" + value + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + age + (secure ? "; Secure" : "");
+  }
+
+  function setSession(res, token) {
+    res.setHeader("Set-Cookie", cookie(sessionCookie, token, 30 * 24 * 60 * 60));
+  }
+
+  async function startOAuth(req, res, name, now, intent) {
+    const redirectUri = origin + "/auth/" + name + "/callback";
+    const existing = cookieValue(req, oauthCookie);
+    const browser = validNonce(existing) ? existing : nonce();
+    const state = nonce();
+    const { url: target, verifier } = providers[name].start(redirectUri, state);
+    await store.rememberOAuth(state, browser, name, verifier, now, intent);
+    res.setHeader("Set-Cookie", cookie(oauthCookie, browser, 600));
+    return target;
+  }
+
+  async function oauth(req, res, url, name, action, previousToken, now) {
+    const provider = providers[name];
+    if (!provider) return redirect(res, "/?login=unavailable");
+    if (action === "start") {
+      return redirect(res, legacyLogin ? await startOAuth(req, res, name, now) : "/?login=unavailable");
+    }
+    const redirectUri = origin + "/auth/" + name + "/callback";
+    const browser = cookieValue(req, oauthCookie);
+    const flow = await store.takeOAuth(url.searchParams.get("state"), browser, name, now);
+    if (!flow) return redirect(res, "/?login=expired");
+    const syncing = Boolean(flow.avatar_session_hash);
+    if (!legacyLogin && !syncing) return redirect(res, "/?login=unavailable");
+    const binding = Boolean(flow.bind_session_hash);
+    const expectedSession = flow.bind_session_hash ?? flow.avatar_session_hash;
+    const result = (status) => redirect(res, binding ? "/?binding=" + status + "#profile"
+      : syncing ? "/?qqAvatar=" + status + "#profile" : "/?login=" + status);
+    if (expectedSession && (await store.getSession(previousToken, now))?.session.token_hash !== expectedSession) {
+      return result("expired");
+    }
+    const code = url.searchParams.get("code");
+    if (!code || code.length > 4096 || url.searchParams.has("error")) return result("denied");
+    try {
+      const identity = await provider.complete(redirectUri, code, flow.verifier);
+      if (expectedSession) {
+        const current = await store.getSession(previousToken, clock());
+        if (current?.session.token_hash !== expectedSession) return result("expired");
+        if (binding) {
+          await store.bindOAuth(current.account, identity);
+          return result("ok");
+        }
+        const linkedQQ = await store.oauthSubject(current.account, "qq");
+        if (linkedQQ && linkedQQ !== identity.subject) return result("mismatch");
+        if (!identity.qqAvatar) return result("missing");
+        await store.syncQQAvatar(current.account.id, identity.qqAvatar);
+        return result("ok");
+      }
+      const city = await geo.city(req);
+      const signedAt = clock();
+      setSession(res, await store.signIn(identity, city, signedAt, today(signedAt), previousToken));
+      return redirect(res, "/");
+    } catch (error) {
+      if (binding && error instanceof HttpError && error.status === 409) return result("conflict");
+      console.warn("OAuth 登录失败", name, error instanceof HttpError ? error.message : error.name);
+      return result("failed");
+    }
+  }
+}
+
+function tripRevision(trips) {
+  return digest(JSON.stringify(trips));
+}
+
+function accountKey(account) {
+  return account.provider + ":" + account.subject;
+}
+
+function cookieValue(req, key) {
+  const raw = req.headers.cookie ?? "";
+  for (const pair of raw.split(";")) {
+    const [name, value] = pair.trim().split("=", 2);
+    if (name === key) return value;
+  }
+  return null;
+}
+
+async function body(req, limit = 48 * 1024) {
+  const mediaType = req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    throw new HttpError(415, "请求需要 JSON 数据。");
+  }
+  if (Number(req.headers["content-length"]) > limit) throw new HttpError(413, "提交内容过长。");
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > limit) throw new HttpError(413, "提交内容过长。");
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch {
+    // Respond with the same message for invalid JSON and unexpected shapes.
+  }
+  throw new HttpError(400, "提交的 JSON 格式有误。");
+}
+
+function redirect(res, location) {
+  res.writeHead(303, { Location: location });
+  res.end();
+}
+
+function json(res, value, status = 200) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(value));
+}
