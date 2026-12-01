@@ -108,6 +108,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       actions.classList.add("login-methods");
       mountLogin(actions, session, onLogin);
     }
+    positionLoginLayer(loginLayer, stage, signal);
     count.textContent = "登录后显示成员";
   }
 
@@ -263,6 +264,30 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
     popover.close();
     loginLayer?.remove();
   }
+}
+
+function positionLoginLayer(layer, stage, signal) {
+  const card = $(".login-card", layer);
+
+  function position() {
+    const map = stage.getBoundingClientRect();
+    const viewport = layer.getBoundingClientRect();
+    const horizontal = clampOffset(map.left + window.scrollX + map.width / 2, viewport.width, card.offsetWidth, 12);
+    // The former overlay had 38px above the card and 12px below it.
+    const vertical = clampOffset(map.top + window.scrollY + map.height / 2 + 13, viewport.height, card.offsetHeight, 8);
+    card.style.transform = "translate(" + horizontal + "px, " + vertical + "px)";
+  }
+
+  function clampOffset(anchor, viewportSize, cardSize, padding) {
+    const limit = Math.max(0, (viewportSize - cardSize) / 2 - padding);
+    return Math.max(-limit, Math.min(limit, anchor - viewportSize / 2));
+  }
+
+  position();
+  const resize = new ResizeObserver(position);
+  resize.observe(card);
+  window.addEventListener("resize", position, { signal });
+  signal.addEventListener("abort", () => resize.disconnect(), { once: true });
 }
 
 function cluster(members, point, width, height, pinHeight, nameWidth) {
