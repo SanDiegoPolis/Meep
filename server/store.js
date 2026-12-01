@@ -289,8 +289,13 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
         db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(provider, subject, user.id);
       });
     },
-    hasPasswordAccounts() {
-      return Boolean(db.prepare("SELECT 1 FROM password_credentials LIMIT 1").get());
+    passwordLoginChannels() {
+      const { email, phone } = db.prepare(`
+        SELECT
+          EXISTS (SELECT 1 FROM password_identifiers WHERE instr(identifier, '@') > 0) AS email,
+          EXISTS (SELECT 1 FROM password_identifiers WHERE substr(identifier, 1, 1) = '+' AND instr(identifier, '@') = 0) AS phone
+      `).get();
+      return { email: Boolean(email), phone: Boolean(phone) };
     },
     passwordCredential: (identifier) => passwordCredential.get(identifier),
     createPasswordAccount(identifiers, hash) {

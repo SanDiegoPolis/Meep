@@ -4,7 +4,7 @@ import { activeOverride, calendar, mapCity, nextTripPeriod } from "./location.js
 import { fields, HttpError, maxScheduleRules, personalVisibility, publicFields, selectedClubRole, validateProfile, validateSettings, validateTripPlan } from "./profile.js";
 import { digest, nonce, validNonce } from "./tokens.js";
 import { demoLogins, previewAuthorization } from "./demo.js";
-import { passwordAuthentication } from "./password.js";
+import { loginIdentifier, passwordAuthentication } from "./password.js";
 import { createVerification } from "./verification.js";
 
 export function createRequestHandler({
@@ -97,8 +97,13 @@ export function createRequestHandler({
         }
         if (Object.hasOwn(credentials, "username")) {
           if (!usernameLogin) throw new HttpError(404, "用户名登录暂未启用。");
-        } else if (demo || !legacyLogin || !await store.hasPasswordAccounts()) {
-          throw new HttpError(404, "邮箱或手机号密码登录暂未启用。");
+        } else {
+          const channels = await passwordLoginChannels();
+          const identifier = loginIdentifier(credentials.identifier);
+          if ((!channels.email && !channels.phone)
+            || (identifier && !channels[identifier.includes("@") ? "email" : "phone"])) {
+            throw new HttpError(404, "该方式的密码登录暂未启用。");
+          }
         }
         const identity = await passwords.verify(credentials, clock());
         const city = await geo.city(req);
@@ -116,12 +121,14 @@ export function createRequestHandler({
         const mapCountry = cities.countryView(ipCountry) ?? cities.countryView(ownCity?.cc)
           ?? cities.countryView(cities.countryAtTimeZone(url.searchParams.get("zone")));
         const pending = context && store.prompt(context, day, now);
+        const passwordLogin = await passwordLoginChannels();
         return json(res, {
           demo, legacyLogin,
           providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
           qqAvatar: Boolean(providers.qq) && !localPreview,
           usernameLoginOrigin: usernameLogin ? origin : null,
-          passwordLoginOrigin: !demo && legacyLogin && await store.hasPasswordAccounts() ? origin : null,
+          passwordLoginOrigin: passwordLogin.email || passwordLogin.phone ? origin : null,
+          passwordLogin,
           codeLogin: { ...verification.enabled, preview: verification.preview, liveTest: localLiveTest, origin },
           fields, day, timeZone, mapCountry,
           viewer: account ? {
@@ -294,6 +301,10 @@ export function createRequestHandler({
       return json(res, { error: "请求处理失败，请稍后再试。" }, 500);
     }
   };
+
+  function passwordLoginChannels() {
+    return !demo && legacyLogin ? store.passwordLoginChannels() : { email: false, phone: false };
+  }
 
   function displayedCity(account, day, now) {
     return cities.get(mapCity(account, day, now, cities.get));
