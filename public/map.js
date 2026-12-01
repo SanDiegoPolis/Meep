@@ -90,9 +90,6 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
         ${session.demo ? "<p>使用本机演示账号体验成员地图。</p>" : ""}
         <div class="login-actions"></div>
       </section>`;
-    loginLayer.addEventListener("wheel", (event) => {
-      if (!event.ctrlKey) event.preventDefault();
-    }, { passive: false, signal });
     document.body.append(loginLayer);
     const actions = $(".login-actions", loginLayer);
     if (session.demo) {

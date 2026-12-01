@@ -103,7 +103,7 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -.045em; line-height: 
 .map-mask { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; background: #0b222750; padding: 38px 12px 12px; pointer-events: none; }
 .map-mask.empty { background: transparent; }
 .login-layer {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 25;
   display: grid;
@@ -112,7 +112,7 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -.045em; line-height: 
   pointer-events: none;
 }
 .login-card { max-width: 430px; text-align: center; background: #f9fcf7; border: 1px solid #dce9dc; padding: 22px 24px; border-radius: 14px; box-shadow: 0 13px 35px #0b232980; pointer-events: auto; cursor: auto; user-select: text; }
-.login-layer .login-card { min-width: 0; touch-action: pinch-zoom; }
+.login-layer .login-card { min-width: 0; }
 .login-card p { font-size: 13px; color: var(--muted); margin: 4px 0 12px; }
 .login-card h2 { font-size: 20px; }
 .login-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
