@@ -58,7 +58,7 @@ test("MUA school matching accepts known campus domains and exact institution-cod
     "10001.mua": "北京大学",
   };
   for (const [domain, name] of Object.entries(schools)) {
-    assert.equal(schoolForMuaEmail(" Preview@" + domain.toUpperCase() + " "), name);
+    assert.deepEqual(schoolForMuaEmail(" Preview@" + domain.toUpperCase() + " "), { school: name, domain });
   }
   for (const domain of ["qq.com", "bad-sjtu.edu.cn", "sjtu.edu.cn.example.test", "x.10337.mua",
     "10337.mua.example.test", "010337.mua", "00000.mua", "example.edu.cn"]) {
@@ -80,7 +80,7 @@ test("MUA sign-in and binding suggest a school without writing it before confirm
   const answer = (member, accepted, current) => post("profile/school-suggestion", { accepted, current }, { Cookie: member });
 
   const first = cookie(await authorize("a"));
-  assert.deepEqual((await session(first)).muaSchoolSuggestion, { school: "上海交通大学", current: "" });
+  assert.deepEqual((await session(first)).muaSchoolSuggestion, { school: "上海交通大学", domain: "sjtu.edu.cn", current: "" });
   assert.equal((await profile(first)).school, "");
   assert.equal((await answer(first, false, "")).status, 200);
   assert.equal((await session(first)).muaSchoolSuggestion, null);
@@ -90,12 +90,16 @@ test("MUA sign-in and binding suggest a school without writing it before confirm
   assert.equal((await answer(second, true, "")).status, 200);
   assert.equal((await profile(second)).school, "上海交通大学");
   assert.equal((await session(cookie(await authorize("a")))).muaSchoolSuggestion, null);
+  const overseas = cookie(await authorize("c"));
+  assert.deepEqual((await session(overseas)).muaSchoolSuggestion, {
+    school: "胡志明市国家大学自然科学大学", domain: "student.hcmus.edu.vn", current: "",
+  });
 
   const member = cookie(await post("register/password", { username: "本地成员", password: "Test-Password-927" }));
   const previous = { school: "原学校", nickname: "保留的昵称", bio: "保留的资料", status: "hidden", rules: [] };
   assert.equal((await put("profile", previous, { Cookie: member })).status, 200);
   assert.equal((await authorize("b", member)).headers.get("location"), "/?binding=ok#profile");
-  assert.deepEqual((await session(member)).muaSchoolSuggestion, { school: "浙江工业大学", current: "原学校" });
+  assert.deepEqual((await session(member)).muaSchoolSuggestion, { school: "浙江工业大学", domain: "10337.mua", current: "原学校" });
   assert.equal((await profile(member)).school, "原学校");
   assert.equal((await put("profile", { ...previous, school: "另一窗口修改的学校" }, { Cookie: member })).status, 200);
   assert.equal((await answer(member, true, "原学校")).status, 409);

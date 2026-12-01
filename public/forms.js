@@ -374,13 +374,14 @@ export function renderProfile(main, data, session, onSaved, {
   }
 }
 
-function schoolSuggestionField(input, { school, current }, onAnswer) {
+function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
   const note = el("div", "school-suggestion");
   note.tabIndex = -1;
   note.setAttribute("role", "group");
-  const message = el("p", "", current
-    ? "从你的 MUA 邮箱看，学校可能是「" + school + "」。你目前填的是「" + current + "」，要换一下吗？"
-    : "从你的 MUA 邮箱看，学校可能是「" + school + "」。要帮你填上吗？");
+  const recognized = "识别到你的邮箱是「***@" + domain + "」，对应「" + school + "」。";
+  const message = el("p", "", recognized + (current
+    ? "你目前填的是「" + current + "」，要换一下吗？"
+    : "要帮你填上吗？"));
   message.id = "school-suggestion-message";
   note.setAttribute("aria-labelledby", message.id);
   input.setAttribute("aria-describedby", message.id);

@@ -366,7 +366,7 @@ export function createRequestHandler({
     const current = account.profile.school ?? "";
     if (!pending || pending.expires <= now || pending.school === current.trim()) return null;
     if (await store.oauthSubject(account, "mua") !== pending.subject || !(await store.settings()).visibility.school) return null;
-    return { school: pending.school, current };
+    return { school: pending.school, domain: pending.domain, current };
   }
 
   function rememberSchoolSuggestion(identity, sessionHash, now) {
@@ -374,7 +374,8 @@ export function createRequestHandler({
     muaSchoolSuggestions.delete(sessionHash);
     if (!identity.schoolSuggestion) return;
     const lifetime = 10 * 60_000;
-    const pending = { school: identity.schoolSuggestion, subject: identity.subject, expires: now + lifetime };
+    const { school, domain } = identity.schoolSuggestion;
+    const pending = { school, domain, subject: identity.subject, expires: now + lifetime };
     muaSchoolSuggestions.set(sessionHash, pending);
     setTimeout(() => {
       if (muaSchoolSuggestions.get(sessionHash) === pending) muaSchoolSuggestions.delete(sessionHash);

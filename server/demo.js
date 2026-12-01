@@ -7,13 +7,19 @@ export const demoLogins = {
   admin: { city: 1808926 },
 };
 
+const previewMuaEmails = {
+  a: "preview@sjtu.edu.cn",
+  b: "preview@10337.mua",
+  c: "preview@student.hcmus.edu.vn",
+};
+
 export function previewProviders(origin) {
   return Object.fromEntries(["qq", "mua"].map(provider => [provider, {
     start: (_, state) => ({ url: origin + "/auth/preview/" + provider + "?state=" + state }),
     complete: (_, code) => {
-      if (code !== "a" && code !== "b") throw new Error("Invalid preview identity");
+      if (!Object.hasOwn(previewMuaEmails, code)) throw new Error("Invalid preview identity");
       return {
-        schoolSuggestion: provider === "mua" ? schoolForMuaEmail(code === "a" ? "preview@sjtu.edu.cn" : "preview@10337.mua") : null,
+        schoolSuggestion: provider === "mua" ? schoolForMuaEmail(previewMuaEmails[code]) : null,
         provider, subject: "preview:" + code, nickname: (provider === "qq" ? "QQ" : "MUA") + " 测试账号 " + code.toUpperCase(),
         avatar: null,
       };
@@ -24,6 +30,10 @@ export function previewProviders(origin) {
 export function previewAuthorization(res, provider, state) {
   const label = provider === "qq" ? "QQ" : "MUA";
   const callback = "/auth/" + provider + "/callback?state=" + state;
+  const choices = Object.keys(previewMuaEmails).map((code) => {
+    const style = code === "a" ? "primary" : "secondary";
+    return `<a class="button ${style}" href="${callback}&amp;code=${code}">使用测试账号 ${code.toUpperCase()}</a>`;
+  }).join("\n    ");
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
   res.end(`<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -31,8 +41,7 @@ export function previewAuthorization(res, provider, state) {
 <main class="wrap"><h1 class="hero">${label} 模拟授权</h1><section class="panel">
   <p class="hint">选择一个本地测试账号继续。</p>
   <div class="form-actions">
-    <a class="button primary" href="${callback}&amp;code=a">使用测试账号 A</a>
-    <a class="button secondary" href="${callback}&amp;code=b">使用测试账号 B</a>
+    ${choices}
     <a class="button quiet" href="${callback}&amp;error=access_denied">取消授权</a>
   </div>
 </section></main></html>`);

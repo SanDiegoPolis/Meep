@@ -20,7 +20,8 @@ export function schoolForMuaEmail(value) {
 
   const domain = email.split("@")[1];
   const schoolCode = /^([0-9]{5})\.mua$/.exec(domain)?.[1];
-  if (schoolCode) return moeSchoolCodes.schools[schoolCode] ?? null;
-
-  return campusDomains.find(([root]) => domain === root || domain.endsWith("." + root))?.[1] ?? null;
+  const school = schoolCode
+    ? moeSchoolCodes.schools[schoolCode]
+    : campusDomains.find(([root]) => domain === root || domain.endsWith("." + root))?.[1];
+  return school ? { school, domain } : null;
 }
