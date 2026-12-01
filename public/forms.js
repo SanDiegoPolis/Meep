@@ -4,7 +4,9 @@ import { startProfileTour } from "./profile-tour.js";
 
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
-export function renderProfile(main, data, session, onSaved, { onboarding = false, onGuideEnd } = {}) {
+export function renderProfile(main, data, session, onSaved, {
+  onboarding = false, onGuideEnd, focusSchoolSuggestion = false, onSchoolSuggestion,
+} = {}) {
   const form = el("form");
   form.id = "profile-form";
   const { header, submit, errorLine } = saveHeader(form.id, "保存资料",
@@ -134,6 +136,9 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
       roleGroup.append(field);
     } else {
       field.append(header, input);
+      if (key === "school" && session.muaSchoolSuggestion && onSchoolSuggestion) {
+        field.append(schoolSuggestionField(input, session.muaSchoolSuggestion, onSchoolSuggestion));
+      }
       if (key === "bio") field.classList.add("field-wide");
       details.append(field);
     }
@@ -245,6 +250,12 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
         onGuideEnd?.();
       },
     });
+  } else if (focusSchoolSuggestion) {
+    const suggestion = $(".school-suggestion", details);
+    if (suggestion) {
+      suggestion.closest(".field").scrollIntoView({ block: "center" });
+      suggestion.focus({ preventScroll: true });
+    }
   }
   return () => guide?.dispose();
 
@@ -360,6 +371,46 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
       }
     });
     current.append(end);
+  }
+}
+
+function schoolSuggestionField(input, { school, current }, onAnswer) {
+  const note = el("div", "school-suggestion");
+  note.tabIndex = -1;
+  note.setAttribute("role", "group");
+  const message = el("p", "", current
+    ? "从你的 MUA 邮箱看，学校可能是「" + school + "」。你目前填的是「" + current + "」，要换一下吗？"
+    : "从你的 MUA 邮箱看，学校可能是「" + school + "」。要帮你填上吗？");
+  message.id = "school-suggestion-message";
+  note.setAttribute("aria-labelledby", message.id);
+  input.setAttribute("aria-describedby", message.id);
+  const actions = el("div", "school-suggestion-actions");
+  const use = button("用这所学校", "button primary small");
+  const skip = button(current ? "保留原学校" : "先不填", "button secondary small");
+  const error = el("p", "error");
+  error.setAttribute("role", "alert");
+  actions.append(use, skip);
+  note.append(message, actions, error);
+  use.addEventListener("click", () => void answer(true));
+  skip.addEventListener("click", () => void answer(false));
+  return note;
+
+  async function answer(accepted) {
+    use.disabled = skip.disabled = true;
+    error.textContent = "";
+    try {
+      const saved = await onAnswer(accepted, current);
+      if (saved) {
+        input.value = saved;
+        notify("学校已保存");
+      }
+      input.removeAttribute("aria-describedby");
+      note.remove();
+      input.focus({ preventScroll: true });
+    } catch (failure) {
+      error.textContent = failure.message;
+      use.disabled = skip.disabled = false;
+    }
   }
 }
 

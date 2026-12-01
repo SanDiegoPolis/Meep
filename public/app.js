@@ -23,10 +23,12 @@ void boot();
 async function boot() {
   try {
     session = await readSession();
-    await renderPage();
+    if (session.muaSchoolSuggestion && (!location.hash || location.hash === "#map")) {
+      history.replaceState(null, "", location.pathname + location.search + "#profile");
+    }
+    await renderPage({ focusSchoolSuggestion: true });
     await showAuthResult();
-    await showMuaSchoolSuggestion();
-    showStartupNotices();
+    if (!$(".school-suggestion", main)) showStartupNotices();
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
@@ -81,7 +83,7 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   popup.showModal();
 }
 
-async function renderPage() {
+async function renderPage({ focusSchoolSuggestion = false } = {}) {
   const id = ++renderId;
   map?.dispose();
   map = null;
@@ -119,6 +121,15 @@ async function renderPage() {
       notify("资料已保存");
     }, {
       onboarding,
+      focusSchoolSuggestion,
+      async onSchoolSuggestion(accepted, current) {
+        const result = await api("/api/profile/school-suggestion", "POST", { accepted, current });
+        if (viewer === session.viewer) {
+          session.muaSchoolSuggestion = null;
+          showStartupNotices();
+        }
+        return result.school;
+      },
       onGuideEnd: () => {
         onboarding = false;
         void checkReleaseAnnouncement();
@@ -209,7 +220,7 @@ async function showAuthResult() {
       const preview = await api("/api/bindings/merge");
       if (await chooseMergedAccount(preview)) {
         session = await readSession();
-        await renderPage();
+        await renderPage({ focusSchoolSuggestion: true });
         notify("账号已合并");
       }
     } catch (error) {
@@ -281,45 +292,5 @@ function showLocationPrompt() {
     } finally {
       keep.disabled = accept.disabled = false;
     }
-  }
-}
-
-async function showMuaSchoolSuggestion() {
-  const suggestion = session.muaSchoolSuggestion;
-  if (!suggestion) return;
-
-  const popup = el("dialog", "location-dialog");
-  const title = el("h2", "", "填写学校？");
-  title.id = "mua-school-title";
-  popup.setAttribute("aria-labelledby", title.id);
-  const suggested = el("p", "", "根据 MUA 邮箱，建议填写「" + suggestion.school + "」。");
-  popup.append(title, suggested);
-  if (suggestion.current) popup.append(el("p", "hint", "当前学校是「" + suggestion.current + "」。"));
-  const actions = el("div", "dialog-actions");
-  const skip = button("跳过");
-  const confirm = button(suggestion.current ? "更新学校" : "填写学校", "button primary");
-  skip.autofocus = true;
-  skip.addEventListener("click", () => popup.close());
-  confirm.addEventListener("click", () => popup.close("accept"));
-  actions.append(skip, confirm);
-  popup.append(actions);
-  document.body.append(popup);
-  await new Promise((resolve) => {
-    popup.addEventListener("close", resolve, { once: true });
-    popup.showModal();
-  });
-  popup.remove();
-  try {
-    const { school } = await api("/api/profile/school-suggestion", "POST", {
-      accepted: popup.returnValue === "accept", current: suggestion.current,
-    });
-    session.muaSchoolSuggestion = null;
-    if (school) {
-      const schoolInput = $("#profile-school", main);
-      if (schoolInput) schoolInput.value = school;
-      notify("学校已保存");
-    }
-  } catch (error) {
-    notify(error.message, true);
   }
 }
