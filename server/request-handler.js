@@ -21,6 +21,7 @@ export function createRequestHandler({
   const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
     && !demo && !preview && !liveTest;
   const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
+  const pendingMuaEmails = new Map();
   const cookieSuffix = localPreview || localLiveTest ? (localPreview ? "_preview_" : "_live_test_") + (appUrl.port || "80") : "";
   const cookiePrefix = secure ? "__Host-" : "";
   const sessionCookie = cookiePrefix + "mianji_session" + cookieSuffix;
@@ -150,6 +151,7 @@ export function createRequestHandler({
         return json(res, { release: claimed ? release : null });
       }
       if (method === "POST" && path === "/api/logout") {
+        pendingMuaEmails.delete(context.session.token_hash);
         await store.signOut(token);
         res.setHeader("Set-Cookie", cookie(sessionCookie, "", 0));
         return json(res, { ok: true });
@@ -157,6 +159,19 @@ export function createRequestHandler({
       if (method === "POST" && path === "/api/avatar/qq/start") {
         if (!providers.qq) throw new HttpError(503, "本站还未启用 QQ 授权。");
         return json(res, { url: await startOAuth(req, res, "qq", now, { avatarSession: context.session.token_hash }) });
+      }
+      if (method === "POST" && path === "/api/bindings/mua/email/claim") {
+        if (!legacyLogin) throw new HttpError(404, "账号绑定暂未启用。");
+        if (secure && req.headers["x-forwarded-proto"] !== "https") {
+          throw new HttpError(403, "请通过 HTTPS 绑定账号。");
+        }
+        const hash = context.session.token_hash;
+        const pending = pendingMuaEmails.get(hash);
+        pendingMuaEmails.delete(hash);
+        const available = pending && pending.expires > now && verification.enabled.email && providers.mua
+          && await store.oauthSubject(account, "mua") === pending.subject
+          && !(await store.bindings(account)).email;
+        return json(res, { email: available ? pending.email : null });
       }
       const bindingProvider = /^\/api\/bindings\/(qq|mua)\/start$/.exec(path)?.[1];
       if (method === "POST" && (bindingProvider || path === "/api/bindings/code/request" || path === "/api/bindings/code/verify")) {
@@ -166,6 +181,7 @@ export function createRequestHandler({
         }
         if (bindingProvider) {
           if (!providers[bindingProvider]) throw new HttpError(503, "本站尚未开通此登录方式。");
+          pendingMuaEmails.delete(context.session.token_hash);
           await store.cancelOAuthMerge(context.session.token_hash);
           return json(res, {
             url: await startOAuth(req, res, bindingProvider, now, { bindSession: context.session.token_hash }),
@@ -186,6 +202,7 @@ export function createRequestHandler({
         }
         const hash = context.session.token_hash;
         if (method === "DELETE") {
+          pendingMuaEmails.delete(hash);
           await store.cancelOAuthMerge(hash);
           return json(res, { ok: true });
         }
@@ -415,6 +432,7 @@ export function createRequestHandler({
     const syncing = Boolean(flow.avatar_session_hash);
     if (!legacyLogin && !syncing) return redirect(res, "/?login=unavailable");
     const binding = Boolean(flow.bind_session_hash);
+    const includeEmail = binding && name === "mua" && verification.enabled.email;
     const expectedSession = flow.bind_session_hash ?? flow.avatar_session_hash;
     const result = (status) => redirect(res, binding ? "/?binding=" + status + "#profile"
       : syncing ? "/?qqAvatar=" + status + "#profile" : "/?login=" + status);
@@ -424,14 +442,24 @@ export function createRequestHandler({
     const code = url.searchParams.get("code");
     if (!code || code.length > 4096 || url.searchParams.has("error")) return result("denied");
     try {
-      const identity = await provider.complete(redirectUri, code, flow.verifier);
+      const identity = await provider.complete(redirectUri, code, flow.verifier, { includeEmail });
       if (expectedSession) {
         const current = await store.getSession(previousToken, clock());
         if (current?.session.token_hash !== expectedSession) return result("expired");
         if (binding) {
-          return result(await store.bindOAuth(current.account, identity, {
+          const status = await store.bindOAuth(current.account, identity, {
             sessionHash: expectedSession, now: clock(), admins,
-          }));
+          });
+          const email = includeEmail && loginIdentifier(identity.email);
+          if (!email || !email.includes("@") || (await store.bindings(current.account)).email) return result(status);
+
+          const now = clock();
+          const pending = { email, subject: identity.subject, expires: now + 5 * 60_000 };
+          pendingMuaEmails.set(expectedSession, pending);
+          setTimeout(() => {
+            if (pendingMuaEmails.get(expectedSession) === pending) pendingMuaEmails.delete(expectedSession);
+          }, pending.expires - now).unref?.();
+          return result(status === "ok" ? "email" : status);
         }
         const linkedQQ = await store.oauthSubject(current.account, "qq");
         if (linkedQQ && linkedQQ !== identity.subject) return result("mismatch");

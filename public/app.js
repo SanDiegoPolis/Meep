@@ -80,7 +80,7 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   popup.showModal();
 }
 
-async function renderPage() {
+async function renderPage({ muaEmail } = {}) {
   const id = ++renderId;
   map?.dispose();
   map = null;
@@ -118,6 +118,7 @@ async function renderPage() {
       notify("资料已保存");
     }, {
       onboarding,
+      muaEmail,
       onGuideEnd: () => {
         onboarding = false;
         void checkReleaseAnnouncement();
@@ -210,7 +211,18 @@ async function showAuthResult() {
         session = await readSession();
         await renderPage();
         notify("账号已合并");
+        if (preview.provider === "mua") await offerMuaEmailBinding();
       }
+    } catch (error) {
+      notify(error.message, true);
+    }
+    history.replaceState(null, "", location.pathname + location.hash);
+    return;
+  }
+  if (binding === "email") {
+    notify("MUA 已绑定");
+    try {
+      await offerMuaEmailBinding();
     } catch (error) {
       notify(error.message, true);
     }
@@ -238,6 +250,33 @@ async function showAuthResult() {
   };
   if (Object.hasOwn(messages, code)) notify(messages[code], code !== "ok");
   history.replaceState(null, "", location.pathname + location.hash);
+}
+
+async function offerMuaEmailBinding() {
+  const { email } = await api("/api/bindings/mua/email/claim", "POST");
+  if (!email) return;
+
+  const popup = el("dialog", "location-dialog");
+  const title = el("h2", "", "同时绑定 MUA 注册邮箱？");
+  title.id = "mua-email-binding-title";
+  popup.setAttribute("aria-labelledby", title.id);
+  const address = el("p", "", email);
+  const description = el("p", "hint", "验证后，你也可以用这个邮箱登录。");
+  const actions = el("div", "dialog-actions");
+  const skip = button("跳过");
+  const proceed = button("验证邮箱", "button primary");
+  skip.autofocus = true;
+  skip.addEventListener("click", () => popup.close());
+  proceed.addEventListener("click", () => popup.close("verify"));
+  actions.append(skip, proceed);
+  popup.append(title, address, description, actions);
+  document.body.append(popup);
+  await new Promise((resolve) => {
+    popup.addEventListener("close", resolve, { once: true });
+    popup.showModal();
+  });
+  popup.remove();
+  if (popup.returnValue === "verify") await renderPage({ muaEmail: email });
 }
 
 function showLocationPrompt() {

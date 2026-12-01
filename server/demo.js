@@ -9,11 +9,12 @@ export const demoLogins = {
 export function previewProviders(origin) {
   return Object.fromEntries(["qq", "mua"].map(provider => [provider, {
     start: (_, state) => ({ url: origin + "/auth/preview/" + provider + "?state=" + state }),
-    complete: (_, code) => {
+    complete: (_, code, _verifier, { includeEmail = false } = {}) => {
       if (code !== "a" && code !== "b") throw new Error("Invalid preview identity");
       return {
         provider, subject: "preview:" + code, nickname: (provider === "qq" ? "QQ" : "MUA") + " 测试账号 " + code.toUpperCase(),
         avatar: null,
+        ...(provider === "mua" && includeEmail ? { email: "mua-" + code + "@example.test" } : {}),
       };
     },
   }]));
