@@ -21,6 +21,7 @@ export function createRequestHandler({
   const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
     && !demo && !preview && !liveTest;
   const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
+  const muaSchoolSuggestions = new Map();
   const cookieSuffix = localPreview || localLiveTest ? (localPreview ? "_preview_" : "_live_test_") + (appUrl.port || "80") : "";
   const cookiePrefix = secure ? "__Host-" : "";
   const sessionCookie = cookiePrefix + "mianji_session" + cookieSuffix;
@@ -122,6 +123,7 @@ export function createRequestHandler({
           ?? cities.countryView(cities.countryAtTimeZone(url.searchParams.get("zone")));
         const pending = context && store.prompt(context, day, now);
         const passwordLogin = await passwordLoginChannels();
+        const muaSchoolSuggestion = await schoolSuggestion(context, now);
         return json(res, {
           demo, legacyLogin,
           providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
@@ -139,6 +141,7 @@ export function createRequestHandler({
             observed: cities.get(pending.observed), expected: cities.get(pending.expected),
             days: (await store.settings()).overrideDays,
           } : null,
+          muaSchoolSuggestion,
         });
       }
       if (!path.startsWith("/api/")) throw new HttpError(404, "页面不存在。");
@@ -150,6 +153,7 @@ export function createRequestHandler({
         return json(res, { release: claimed ? release : null });
       }
       if (method === "POST" && path === "/api/logout") {
+        muaSchoolSuggestions.delete(context.session.token_hash);
         await store.signOut(token);
         res.setHeader("Set-Cookie", cookie(sessionCookie, "", 0));
         return json(res, { ok: true });
@@ -186,6 +190,7 @@ export function createRequestHandler({
         }
         const hash = context.session.token_hash;
         if (method === "DELETE") {
+          muaSchoolSuggestions.delete(hash);
           await store.cancelOAuthMerge(hash);
           return json(res, { ok: true });
         }
@@ -208,6 +213,23 @@ export function createRequestHandler({
         if (!providers[source.provider]) throw new HttpError(503, "该登录方式暂未开通。");
         await store.mergeOAuthAccount(hash, choice, revision, confirmedAt, admins);
         return json(res, { ok: true });
+      }
+      if (method === "POST" && path === "/api/profile/school-suggestion") {
+        const { accepted, current } = await body(req, 4096);
+        if (typeof accepted !== "boolean" || typeof current !== "string") {
+          throw new HttpError(400, "请选择是否填写学校。");
+        }
+        const answeredAt = clock();
+        const active = await store.getSession(token, answeredAt);
+        if (!active) throw new HttpError(401, "请先登录。");
+        const suggestion = await schoolSuggestion(active, answeredAt);
+        if (!suggestion) throw new HttpError(409, "学校建议已失效，可以在个人资料中填写。");
+        if (accepted && (suggestion.current !== current
+          || !await store.saveSuggestedSchool(active.account.id, suggestion.school, current))) {
+          throw new HttpError(409, "学校资料已更新，请在个人资料中确认。");
+        }
+        muaSchoolSuggestions.delete(active.session.token_hash);
+        return json(res, { school: accepted ? suggestion.school : null });
       }
       const avatar = /^\/api\/avatars\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/.exec(path);
       if (method === "GET" && avatar) {
@@ -337,6 +359,28 @@ export function createRequestHandler({
     return !demo && legacyLogin ? store.passwordLoginChannels() : { email: false, phone: false };
   }
 
+  async function schoolSuggestion(context, now) {
+    if (!context || !legacyLogin || !providers.mua) return null;
+    const { account, session } = context;
+    const pending = muaSchoolSuggestions.get(session.token_hash);
+    const current = account.profile.school ?? "";
+    if (!pending || pending.expires <= now || pending.school === current.trim()) return null;
+    if (await store.oauthSubject(account, "mua") !== pending.subject || !(await store.settings()).visibility.school) return null;
+    return { school: pending.school, current };
+  }
+
+  function rememberSchoolSuggestion(identity, sessionHash, now) {
+    if (identity.provider !== "mua") return;
+    muaSchoolSuggestions.delete(sessionHash);
+    if (!identity.schoolSuggestion) return;
+    const lifetime = 10 * 60_000;
+    const pending = { school: identity.schoolSuggestion, subject: identity.subject, expires: now + lifetime };
+    muaSchoolSuggestions.set(sessionHash, pending);
+    setTimeout(() => {
+      if (muaSchoolSuggestions.get(sessionHash) === pending) muaSchoolSuggestions.delete(sessionHash);
+    }, lifetime).unref?.();
+  }
+
   function mergePreview(account) {
     const { profile } = account;
     return {
@@ -429,9 +473,11 @@ export function createRequestHandler({
         const current = await store.getSession(previousToken, clock());
         if (current?.session.token_hash !== expectedSession) return result("expired");
         if (binding) {
-          return result(await store.bindOAuth(current.account, identity, {
+          const status = await store.bindOAuth(current.account, identity, {
             sessionHash: expectedSession, now: clock(), admins,
-          }));
+          });
+          rememberSchoolSuggestion(identity, expectedSession, clock());
+          return result(status);
         }
         const linkedQQ = await store.oauthSubject(current.account, "qq");
         if (linkedQQ && linkedQQ !== identity.subject) return result("mismatch");
@@ -441,7 +487,9 @@ export function createRequestHandler({
       }
       const city = await geo.city(req);
       const signedAt = clock();
-      setSession(res, await store.signIn(identity, city, signedAt, today(signedAt), previousToken));
+      const newToken = await store.signIn(identity, city, signedAt, today(signedAt), previousToken);
+      rememberSchoolSuggestion(identity, digest(newToken), signedAt);
+      setSession(res, newToken);
       return redirect(res, "/");
     } catch (error) {
       if (binding && error instanceof HttpError && error.status === 409) return result("conflict");

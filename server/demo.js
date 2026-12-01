@@ -1,5 +1,6 @@
 import { initialProfile } from "./profile.js";
 import { calendar } from "./location.js";
+import { schoolForMuaEmail } from "./mua-schools.js";
 
 export const demoLogins = {
   member: { city: 1796236 },
@@ -12,6 +13,7 @@ export function previewProviders(origin) {
     complete: (_, code) => {
       if (code !== "a" && code !== "b") throw new Error("Invalid preview identity");
       return {
+        schoolSuggestion: provider === "mua" ? schoolForMuaEmail(code === "a" ? "preview@sjtu.edu.cn" : "preview@10337.mua") : null,
         provider, subject: "preview:" + code, nickname: (provider === "qq" ? "QQ" : "MUA") + " 测试账号 " + code.toUpperCase(),
         avatar: null,
       };
