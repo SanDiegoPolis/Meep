@@ -56,6 +56,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   const view = mountMapView(stage, $(".map-footer", layout), session.mapCountry, renderPins, signal);
 
   if (session.viewer) {
+    view.setOwnCity(null);
     const sidebar = $(".map-sidebar", layout);
     const tabs = sidebar.querySelectorAll(".map-list-switch button");
     for (const tab of tabs) tab.addEventListener("click", () => {
@@ -226,6 +227,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       members = data.members.sort((a, b) => collator.compare(a.city.name, b.city.name) || compareByNickname(a, b));
       loading = false;
       message = "";
+      view.setOwnCity(data.cityOverview?.city ?? null, data.cityOverview?.countryView);
       redraw();
       renderCityOverview(data.cityOverview);
     } catch (error) {
@@ -239,6 +241,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       signature = null;
       loading = false;
       message = "地图加载失败，稍后自动重试。";
+      view.setOwnCity(null);
       overview.replaceChildren();
       overview.hidden = true;
       redraw();

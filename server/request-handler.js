@@ -184,7 +184,9 @@ export function createRequestHandler({
       if (method === "GET" && path === "/api/map") {
         const settings = await store.settings();
         const ownCity = displayedCity(account, day, now);
-        const cityOverview = ownCity ? { city: ownCity, sameCityIds: [], visitors: [] } : null;
+        const cityOverview = ownCity ? {
+          city: ownCity, countryView: cities.countryView(ownCity.cc), sameCityIds: [], visitors: [],
+        } : null;
         const members = [];
         for (const user of await store.visibleAccounts(Boolean(admin))) {
           const city = displayedCity(user, day, now);

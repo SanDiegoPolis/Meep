@@ -141,6 +141,7 @@ test("The map exposes only the upcoming visit dates for the viewer's city", asyn
 
   const { cityOverview, members } = await mapFor("本人");
   assert.equal(cityOverview.city.id, nanjing);
+  assert.equal(cityOverview.countryView.code, cityOverview.city.cc);
   assert.deepEqual(cityOverview.sameCityIds, [members.find(member => member.nickname === "同城").id]);
   const visitors = cityOverview.visitors;
   assert.equal(visitors.length, 2);

@@ -317,6 +317,7 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   assert.equal((await api("session?zone=Europe%2FParis", member)).value.mapCountry.code, "CN");
   ipCountry = "JP";
   assert.equal((await api("session?zone=Europe%2FParis", member)).value.mapCountry.code, "JP");
+  assert.equal((await api("map", member)).value.cityOverview.countryView.code, "CN");
   ipCountry = null;
   const memberId = (await api("session", member)).value.viewer.id;
   const getPin = async () => (await api("map", admin)).value.members.find(({ id }) => id === memberId);
