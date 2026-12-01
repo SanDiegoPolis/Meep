@@ -141,12 +141,13 @@ function passwordStrength(password) {
 }
 
 function mountLegacyLogin(actions, session, onLogin) {
-  const { codeLogin, passwordLoginOrigin, providers } = session;
+  const { codeLogin, passwordLogin, passwordLoginOrigin, providers } = session;
   const panels = new Map();
   let unavailable = false;
 
   for (const [channel, label] of [["email", "邮箱"], ["phone", "手机号"]]) {
-    const origin = codeLogin[channel] ? codeLogin.origin : passwordLoginOrigin;
+    const passwordOrigin = passwordLogin[channel] ? passwordLoginOrigin : null;
+    const origin = codeLogin[channel] ? codeLogin.origin : passwordOrigin;
     if (origin && origin !== location.origin) {
       const link = el("a", "button secondary", label + "登录");
       link.href = origin + "/";
@@ -164,7 +165,7 @@ function mountLegacyLogin(actions, session, onLogin) {
     panel.hidden = true;
     const modes = [];
     if (codeLogin[channel]) modes.push(loginForm(channel, label, false, onLogin));
-    if (passwordLoginOrigin) modes.push(loginForm(channel, label, true, onLogin));
+    if (passwordOrigin) modes.push(loginForm(channel, label, true, onLogin));
     if (modes.length === 2) {
       const switchMode = button("使用密码登录", "button quiet small login-mode");
       modes[1].hidden = true;

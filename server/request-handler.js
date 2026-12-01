@@ -4,7 +4,7 @@ import { activeOverride, calendar, mapCity, nextTripPeriod } from "./location.js
 import { fields, HttpError, maxScheduleRules, personalVisibility, publicFields, selectedClubRole, validateProfile, validateSettings, validateTripPlan } from "./profile.js";
 import { digest, nonce, validNonce } from "./tokens.js";
 import { demoLogins, previewAuthorization } from "./demo.js";
-import { passwordAuthentication } from "./password.js";
+import { loginIdentifier, passwordAuthentication } from "./password.js";
 import { createVerification } from "./verification.js";
 
 export function createRequestHandler({
@@ -97,8 +97,13 @@ export function createRequestHandler({
         }
         if (Object.hasOwn(credentials, "username")) {
           if (!usernameLogin) throw new HttpError(404, "用户名登录暂未启用。");
-        } else if (demo || !legacyLogin || !await store.hasPasswordAccounts()) {
-          throw new HttpError(404, "邮箱或手机号密码登录暂未启用。");
+        } else {
+          const channels = await passwordLoginChannels();
+          const identifier = loginIdentifier(credentials.identifier);
+          if ((!channels.email && !channels.phone)
+            || (identifier && !channels[identifier.includes("@") ? "email" : "phone"])) {
+            throw new HttpError(404, "该方式的密码登录暂未启用。");
+          }
         }
         const identity = await passwords.verify(credentials, clock());
         const city = await geo.city(req);
@@ -116,12 +121,14 @@ export function createRequestHandler({
         const mapCountry = cities.countryView(ipCountry) ?? cities.countryView(ownCity?.cc)
           ?? cities.countryView(cities.countryAtTimeZone(url.searchParams.get("zone")));
         const pending = context && store.prompt(context, day, now);
+        const passwordLogin = await passwordLoginChannels();
         return json(res, {
           demo, legacyLogin,
           providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
           qqAvatar: Boolean(providers.qq) && !localPreview,
           usernameLoginOrigin: usernameLogin ? origin : null,
-          passwordLoginOrigin: !demo && legacyLogin && await store.hasPasswordAccounts() ? origin : null,
+          passwordLoginOrigin: passwordLogin.email || passwordLogin.phone ? origin : null,
+          passwordLogin,
           codeLogin: { ...verification.enabled, preview: verification.preview, liveTest: localLiveTest, origin },
           fields, day, timeZone, mapCountry,
           viewer: account ? {
@@ -159,6 +166,7 @@ export function createRequestHandler({
         }
         if (bindingProvider) {
           if (!providers[bindingProvider]) throw new HttpError(503, "本站尚未开通此登录方式。");
+          await store.cancelOAuthMerge(context.session.token_hash);
           return json(res, {
             url: await startOAuth(req, res, bindingProvider, now, { bindSession: context.session.token_hash }),
           });
@@ -170,6 +178,36 @@ export function createRequestHandler({
         if (path.endsWith("/request")) return json(res, await verification.send(payload, bindSession));
         const identifier = verification.verify(payload, bindSession);
         return json(res, { bindings: await store.bindContact(current.account, payload.channel, identifier) });
+      }
+      if (path === "/api/bindings/merge" && ["GET", "POST", "DELETE"].includes(method)) {
+        if (!legacyLogin) throw new HttpError(404, "账号绑定暂未启用。");
+        if (secure && req.headers["x-forwarded-proto"] !== "https") {
+          throw new HttpError(403, "请通过 HTTPS 合并账号。");
+        }
+        const hash = context.session.token_hash;
+        if (method === "DELETE") {
+          await store.cancelOAuthMerge(hash);
+          return json(res, { ok: true });
+        }
+        if (method === "GET") {
+          const { current, source, revision } = await store.pendingOAuthMerge(hash, clock(), admins);
+          if (!providers[source.provider]) throw new HttpError(503, "该登录方式暂未开通。");
+          return json(res, {
+            current: mergePreview(current),
+            source: mergePreview(source),
+            provider: source.provider,
+            revision,
+          });
+        }
+        const { choice, revision } = await body(req, 4096);
+        if (!["current", "source"].includes(choice) || typeof revision !== "string") {
+          throw new HttpError(400, "请选择合并后保留的资料。");
+        }
+        const confirmedAt = clock();
+        const { source } = await store.pendingOAuthMerge(hash, confirmedAt, admins);
+        if (!providers[source.provider]) throw new HttpError(503, "该登录方式暂未开通。");
+        await store.mergeOAuthAccount(hash, choice, revision, confirmedAt, admins);
+        return json(res, { ok: true });
       }
       const avatar = /^\/api\/avatars\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/.exec(path);
       if (method === "GET" && avatar) {
@@ -295,6 +333,22 @@ export function createRequestHandler({
     }
   };
 
+  function passwordLoginChannels() {
+    return !demo && legacyLogin ? store.passwordLoginChannels() : { email: false, phone: false };
+  }
+
+  function mergePreview(account) {
+    const { profile } = account;
+    return {
+      details: fields.filter(({ key }) => profile[key]).map(({ key, label }) => ({ key, label, value: profile[key] })),
+      home: cities.get(profile.home),
+      residence: cities.get(profile.residence),
+      status: profile.status,
+      hasAvatar: Boolean(account.display_avatar),
+      tripCount: profile.rules.filter(({ kind }) => kind === "trip").length,
+    };
+  }
+
   function displayedCity(account, day, now) {
     return cities.get(mapCity(account, day, now, cities.get));
   }
@@ -375,8 +429,9 @@ export function createRequestHandler({
         const current = await store.getSession(previousToken, clock());
         if (current?.session.token_hash !== expectedSession) return result("expired");
         if (binding) {
-          await store.bindOAuth(current.account, identity);
-          return result("ok");
+          return result(await store.bindOAuth(current.account, identity, {
+            sessionHash: expectedSession, now: clock(), admins,
+          }));
         }
         const linkedQQ = await store.oauthSubject(current.account, "qq");
         if (linkedQQ && linkedQQ !== identity.subject) return result("mismatch");
