@@ -5,7 +5,7 @@ const fullFit = { x: 1, y: 1 };
 const world = { ...center, zoom: 1 };
 const latitudeSpan = 360 * 420 / 1000;
 const desktopZoom = { limit: 48, step: 1.5, countryScale: 1 };
-const phoneZoom = { limit: 96, step: 1.6, countryScale: 1.15 };
+const phoneZoom = { limit: 144, step: 1.6, countryScale: 1.15 };
 const mapAspect = 1000 / 420;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const wrap = (value) => ((value % 1) + 1) % 1;
