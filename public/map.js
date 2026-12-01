@@ -82,14 +82,16 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
         <li>${icon("calendar")}<div><strong>设置地点时段</strong>为老家和常驻地安排时段，也可以添加外出计划。</div></li>
         <li>${icon("shield")}<div><strong>控制地图可见性</strong>设置可约状态，或选择隐身。</div></li>
       </ul>`;
-    const login = el("div", "map-mask");
+    const login = el("div", "map-login-layer");
     login.innerHTML = `
       <section class="login-card" id="login">
         <h2>登录查看地图成员</h2>
         ${session.demo ? "<p>使用本机演示账号体验成员地图。</p>" : ""}
         <div class="login-actions"></div>
       </section>`;
-    stage.append(login);
+    const loginStage = el("div", "map-login-stage");
+    stage.before(loginStage);
+    loginStage.append(stage, login);
     const actions = $(".login-actions", login);
     if (session.demo) {
       for (const [account, label, type] of [

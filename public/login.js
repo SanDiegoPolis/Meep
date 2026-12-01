@@ -3,36 +3,27 @@ import { $, api, button, el } from "./ui.js";
 export function mountLogin(actions, session, onLogin) {
   if (session.usernameLoginOrigin) {
     mountUsernameLogin(actions, session.usernameLoginOrigin, onLogin);
-    if (!session.legacyLogin) {
-      mountPausedLogin(actions.parentElement);
-      return;
-    }
-
-    const other = el("details", "legacy-login");
-    const methods = el("div", "login-actions login-methods");
-    other.append(el("summary", "", "其他登录方式"), methods);
+    const other = el("section", "alternate-login");
+    const title = el("h3", "", session.legacyLogin ? "其他登录方式" : "其他登录方式正在开发中");
+    title.id = "alternate-login-title";
+    other.setAttribute("aria-labelledby", title.id);
+    const methods = el("div", "login-methods provider-methods");
+    other.append(title, methods);
     actions.parentElement.append(other);
-    mountLegacyLogin(methods, session, onLogin);
+    if (session.legacyLogin) {
+      mountLegacyLogin(methods, session, onLogin);
+    } else {
+      for (const label of ["QQ 登录", "MUA 登录", "邮箱登录", "手机号登录"]) {
+        const method = button(label, "button secondary small");
+        method.disabled = true;
+        methods.append(method);
+      }
+    }
   } else if (session.legacyLogin) {
     mountLegacyLogin(actions, session, onLogin);
   } else {
     actions.append(el("p", "hint", "本站登录暂不可用。"));
   }
-}
-
-function mountPausedLogin(container) {
-  const section = el("section", "paused-login");
-  const title = el("p", "", "其他登录方式正在开发中");
-  title.id = "paused-login-title";
-  section.setAttribute("aria-labelledby", title.id);
-  const methods = el("div", "paused-login-methods");
-  for (const label of ["QQ 登录", "MUA 登录", "邮箱登录", "手机号登录"]) {
-    const method = button(label, "button secondary small");
-    method.disabled = true;
-    methods.append(method);
-  }
-  section.append(title, methods);
-  container.append(section);
 }
 
 function mountUsernameLogin(actions, origin, onLogin) {
@@ -43,8 +34,8 @@ function mountUsernameLogin(actions, origin, onLogin) {
     return;
   }
 
-  const login = button("登录");
-  const register = button("注册");
+  const login = button("登录", "button secondary small");
+  const register = button("注册", "button secondary small");
   actions.append(login, register);
 
   const panel = el("div", "login-panel");
@@ -85,7 +76,6 @@ function mountUsernameLogin(actions, origin, onLogin) {
 
   function setMode(createAccount, focus = true) {
     signingUp = createAccount;
-    form.classList.toggle("signup-form", signingUp);
     login.setAttribute("aria-pressed", String(!signingUp));
     register.setAttribute("aria-pressed", String(signingUp));
     form.action = signingUp ? "/api/register/password" : "/api/login/password";
@@ -142,6 +132,7 @@ function passwordStrength(password) {
 
 function mountLegacyLogin(actions, session, onLogin) {
   const { codeLogin, passwordLogin, passwordLoginOrigin, providers } = session;
+  actions.classList.add("provider-methods");
   const panels = new Map();
   let unavailable = false;
 
@@ -149,12 +140,12 @@ function mountLegacyLogin(actions, session, onLogin) {
     const passwordOrigin = passwordLogin[channel] ? passwordLoginOrigin : null;
     const origin = codeLogin[channel] ? codeLogin.origin : passwordOrigin;
     if (origin && origin !== location.origin) {
-      const link = el("a", "button secondary", label + "登录");
+      const link = el("a", "button secondary small", label + "登录");
       link.href = origin + "/";
       actions.append(link);
       continue;
     }
-    const control = button(label + "登录");
+    const control = button(label + "登录", "button secondary small");
     control.disabled = !origin;
     unavailable ||= !origin;
     actions.append(control);
@@ -195,7 +186,7 @@ function mountLegacyLogin(actions, session, onLogin) {
   }
 
   for (const [provider, label] of [["qq", "QQ 登录"], ["mua", "MUA 登录"]]) {
-    const control = providers[provider] ? el("a", "button secondary", label) : button(label);
+    const control = providers[provider] ? el("a", "button secondary small", label) : button(label, "button secondary small");
     if (providers[provider]) control.href = "/auth/" + provider + "/start";
     else control.disabled = true;
     unavailable ||= control.disabled === true;
