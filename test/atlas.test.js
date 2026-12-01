@@ -3,11 +3,11 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import test from "node:test";
-import { countryCamera, moveCamera, screenPoint } from "../public/map-view.js";
+import { countryCamera, mapFit, moveCamera, screenPoint } from "../public/map-view.js";
 import { createApp } from "../server/app.js";
 import { loadCities } from "../server/cities.js";
 import { createGeoDetector } from "../server/geoip.js";
-import { calendar, isDay, mapCity, scheduledCity } from "../server/location.js";
+import { calendar, isDay, mapCity, nextTripPeriod, scheduledCity } from "../server/location.js";
 import { createProviders } from "../server/oauth.js";
 import { defaultSettings, fields, initialProfile, validateProfile } from "../server/profile.js";
 import { openStore } from "../server/store.js";
@@ -24,6 +24,61 @@ test("city lookup prefers the city over another locality's alias", () => {
   assert.equal(cities.search("南京")[0].id, nanjing);
   assert.equal(cities.detect("Springfield", "US"), null);
   assert.equal(cities.detect("Springfield", "US", "IL"), 4250542);
+});
+
+test("Chinese city labels use simplified characters and can be found by pinyin", () => {
+  for (const query of ["常熟", "常熟市", "Changshu", "cháng shú"]) {
+    const city = cities.search(query)[0];
+    assert.equal(city.id, 7283386, query);
+    assert.equal(city.name, "常熟", query);
+  }
+  assert.equal(cities.search("臺中")[0].name, "台中");
+  assert.equal(cities.search("Changsu")[0].cc, "KR");
+});
+
+test("World capitals and large cities display Chinese names and retain their original search names", () => {
+  for (const [original, localized, country] of [
+    ["Tallinn", "塔林", "EE"],
+    ["Seattle", "西雅图", "US"],
+    ["Miami", "迈阿密", "US"],
+    ["Vienna", "维也纳", "AT"],
+    ["Tarawa", "塔拉瓦", "KI"],
+  ]) {
+    const city = cities.search(original).find(({ cc }) => cc === country);
+    assert.equal(city.name, localized);
+    assert.equal(cities.search(localized)[0].id, city.id);
+  }
+});
+
+test("Domestic city search excludes streets while old locations resolve to their cities", () => {
+  assert.deepEqual(cities.search("孝陵卫"), []);
+  assert.deepEqual(cities.search("Xiaolingwei"), []);
+  assert.equal(cities.get(1790100).id, nanjing);
+  assert.equal(cities.detect("孝陵卫", "CN", "JS"), nanjing);
+  assert.equal(cities.nearest(32.03244, 118.854).id, nanjing);
+  assert.equal(cities.search("Changshu")[0].name, "常熟");
+});
+
+test("Saved street locations and trips use the same canonical city after sign-in", (t) => {
+  const store = openStore(":memory:", cities.get);
+  t.after(store.close);
+  const street = 1790100;
+  const day = "2026-11-29";
+  const now = Date.parse(day + "T04:00:00Z");
+  const profile = { ...initialProfile(), home: street, residence: street,
+    rules: [
+      { kind: "home", annual: true, start: "01-01", end: "12-31" },
+      { kind: "trip", annual: false, start: "2026-12-01", end: "2026-12-02", city: street },
+    ],
+  };
+  store.seedDemo("on-street", profile, street);
+  const token = store.signIn({ provider: "demo", subject: "on-street" }, nanjing, now, day);
+  const context = store.getSession(token, now);
+  assert.equal(context.account.profile.home, nanjing);
+  assert.equal(context.account.profile.residence, nanjing);
+  assert.equal(context.account.profile.rules[1].city, nanjing);
+  assert.equal(context.account.last_login_city, nanjing);
+  assert.equal(store.prompt(context, day, now), null);
 });
 
 test("location headers are accepted only from a configured proxy and do not require a city for the map view", async () => {
@@ -63,6 +118,26 @@ test("zoom keeps its anchor and a country's view can span the date line", () => 
   const west = screenPoint(fiji, { lat: -17.7, lon: 179 });
   const east = screenPoint(fiji, { lat: -17.7, lon: -179 });
   assert.ok(west.x > 0 && west.x < east.x && east.x < 1);
+});
+
+test("portrait and landscape map views preserve the basemap ratio and align pins with zoom", () => {
+  for (const [width, height] of [[366, 408], [808, 214]]) {
+    const fit = mapFit(width, height);
+    assert.ok(Math.abs(width * fit.x / (height * fit.y) - 1000 / 420) < 1e-9);
+    const china = cities.countryView("CN");
+    const camera = countryCamera(china, fit);
+    const city = cities.get(shanghai);
+    const anchor = screenPoint(camera, city, fit);
+    const destination = { x: anchor.x - .03, y: anchor.y + .02 };
+    const next = moveCamera(camera, camera.zoom * 1.5, anchor, destination, fit);
+    const point = screenPoint(next, city, fit);
+    assert.ok(camera.zoom > 1 && next.zoom > camera.zoom);
+    assert.ok(Math.abs(point.x - destination.x) < 1e-9 && Math.abs(point.y - destination.y) < 1e-9);
+    for (const { lon, lat } of [{ lon: china.west, lat: china.south }, { lon: china.east, lat: china.north }]) {
+      const edge = screenPoint(camera, { lat, lon }, fit);
+      assert.ok(edge.x > 0 && edge.x < 1 && edge.y > 0 && edge.y < 1);
+    }
+  }
 });
 
 test("trip, specific dates, annual ranges and login cities have deterministic precedence", () => {
@@ -111,6 +186,43 @@ test("Home and residence each accept one annual schedule without losing legacy s
   assert.throws(() => validate([home, { ...home, end: "05-01" }], legacy), /老家最多设置一个时段/);
   assert.deepEqual(validate([legacy.rules[1]], legacy).rules, [legacy.rules[1]]);
   assert.deepEqual(validate([legacyOnce], legacy).rules, [legacyOnce]);
+});
+
+test("Lunar home dates use regular months and residence follows their complement", () => {
+  const base = { ...initialProfile(), home: beijing, residence: shanghai };
+  const home = { kind: "home", annual: true, calendar: "lunar", start: "12-30", end: "01-03" };
+  const residence = { kind: "residence", annual: true, outsideHome: true };
+  const validate = (rules) => validateProfile({ ...base, baseRules: rules }, cities, base, defaultSettings);
+  const profile = validate([residence, home]);
+  assert.deepEqual(profile.rules, [residence, home]);
+  for (const day of ["2026-02-16", "2027-02-05", "2027-02-06", "2027-02-08"]) {
+    assert.equal(scheduledCity(profile, day), beijing);
+  }
+  assert.equal(scheduledCity(profile, "2027-02-04"), shanghai);
+  assert.equal(scheduledCity(profile, "2027-02-09"), shanghai);
+  const regularSixth = validate([residence, { ...home, start: "06-01", end: "06-30" }]);
+  assert.equal(scheduledCity(regularSixth, "2025-06-25"), beijing);
+  assert.equal(scheduledCity(regularSixth, "2025-07-25"), shanghai);
+  const crossing = validate([residence, { ...home, start: "06-30", end: "07-01" }]);
+  assert.equal(scheduledCity(crossing, "2025-07-25"), beijing);
+  assert.throws(() => validate([residence]), /请先设置老家时段/);
+  assert.throws(() => validate([{ ...home, start: "02-31" }]), /有效的起止日期/);
+  const lunarResidence = { ...home, kind: "residence", start: "01-01", end: "01-03" };
+  const independent = validate([lunarResidence]);
+  assert.deepEqual(independent.rules, [lunarResidence]);
+  assert.equal(scheduledCity(independent, "2027-02-06"), shanghai);
+  assert.equal(scheduledCity(independent, "2027-02-09"), null);
+  assert.throws(() => validate([{ ...lunarResidence, outsideHome: true }]), /单独选择农历/);
+});
+
+test("Annual trips repeat across New Year and return real upcoming dates", () => {
+  const trip = { kind: "trip", annual: true, city: nanjing, start: "12-30", end: "01-03" };
+  assert.deepEqual(nextTripPeriod(trip, "2026-11-29"), { start: "2026-12-30", end: "2027-01-03" });
+  assert.deepEqual(nextTripPeriod(trip, "2026-12-31"), { start: "2027-12-30", end: "2028-01-03" });
+  assert.equal(scheduledCity({ rules: [trip] }, "2027-01-02"), nanjing);
+  assert.equal(scheduledCity({ rules: [trip] }, "2027-01-04"), null);
+  const leapDay = { ...trip, start: "02-29", end: "02-29" };
+  assert.deepEqual(nextTripPeriod(leapDay, "2096-03-01"), { start: "2104-02-29", end: "2104-02-29" });
 });
 
 test("OAuth sessions, per-field visibility, and temporary city changes work through the API", async (t) => {
@@ -206,8 +318,10 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   ipCountry = "JP";
   assert.equal((await api("session?zone=Europe%2FParis", member)).value.mapCountry.code, "JP");
   ipCountry = null;
-  const getPin = async () => (await api("map", admin)).value.members[0];
-  assert.deepEqual((await api("map", admin)).value.members, []);
+  const memberId = (await api("session", member)).value.viewer.id;
+  const getPin = async () => (await api("map", admin)).value.members.find(({ id }) => id === memberId);
+  assert.equal((await getPin()).status, "hidden");
+  assert.deepEqual((await api("map", member)).value.members, []);
   assert.equal((await api("admin", member)).status, 403);
   const originalSettings = (await api("admin", admin)).value;
   assert.equal(originalSettings.overrideDays, 2);
@@ -290,6 +404,14 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   assert.equal(image.headers.get("content-type"), "image/jpeg");
   assert.equal(Buffer.from(await image.arrayBuffer()).toString("base64"), avatarUpload);
   assert.equal((await readAvatar()).status, 401);
+  const ordinaryToken = store.signIn({ provider: "test", subject: "viewer", avatar: null }, null, now, calendar("Asia/Shanghai")(now));
+  const ordinary = "__Host-mianji_session=" + ordinaryToken;
+  assert.equal((await api("profile", member, "PUT", { ...profile, status: "hidden" })).status, 200);
+  assert.equal((await getPin()).status, "hidden");
+  assert.equal((await readAvatar(admin)).status, 200);
+  assert.equal((await readAvatar(ordinary)).status, 404);
+  assert(!(await api("map", ordinary)).value.members.some(({ id }) => id === memberId));
+  assert.equal((await api("profile", member, "PUT", profile)).status, 200);
   member = await login("mua");
   assert.equal((await api("session", member)).value.viewer.avatar, avatarPath);
 
@@ -397,7 +519,9 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   profile.nickname = "";
   assert.equal((await api("profile", member, "PUT", profile)).status, 200);
   assert.equal((await api("profile", member)).value.profile.nickname, "");
-  assert.equal(await getPin(), undefined);
+  assert.equal((await getPin()).status, "hidden");
+  assert.equal((await getPin()).nickname, undefined);
+  assert(!(await api("map", member)).value.members.some(({ id }) => id === memberId));
 
   const update = JSON.stringify({ ...settings, overrideDays: 7 });
   const started = once(server, "request");

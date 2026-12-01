@@ -74,6 +74,21 @@ export function cityLabel(city) {
   return [...new Set([city.name, city.region, city.country].filter(Boolean))].join(" · ");
 }
 
+export function dateRange(start, end, annual = false) {
+  if (annual) {
+    const first = "每年" + dateLabel("2000-" + start, false);
+    return start === end ? first : first + "至" + (start > end ? "次年" : "") + dateLabel("2000-" + end, false);
+  }
+  const first = dateLabel(start, true);
+  if (start === end) return first;
+  return first + "至" + dateLabel(end, start.slice(0, 4) !== end.slice(0, 4));
+}
+
+function dateLabel(day, includeYear) {
+  const [year, month, date] = day.split("-");
+  return (includeYear ? year + "年" : "") + Number(month) + "月" + Number(date) + "日";
+}
+
 export function heading(title, subtitle) {
   const node = el("section", "hero");
   node.append(el("h1", "", title));

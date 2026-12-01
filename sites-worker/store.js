@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
-import { activeOverride, scheduledCity } from "../server/location.js";
+import { accountCities, activeOverride, canonicalCityId, scheduledCity } from "../server/location.js";
 import { defaultSettings, HttpError, initialProfile } from "../server/profile.js";
 import { digest, nonce, validNonce } from "../server/tokens.js";
 
@@ -12,7 +12,7 @@ const columns = `
 `;
 const fromAccounts = " FROM accounts a LEFT JOIN avatars v ON a.id = v.user_id";
 
-function account(row) {
+function readAccount(row) {
   if (!row) return null;
   return {
     id: row.id,
@@ -30,6 +30,7 @@ function account(row) {
 
 export function openHostedStore(db, cityAvailable) {
   const query = (sql, ...values) => values.length ? db.prepare(sql).bind(...values) : db.prepare(sql);
+  const account = (row) => row ? accountCities(readAccount(row), cityAvailable) : null;
 
   async function settings() {
     const row = await query("SELECT value FROM site_settings WHERE id = 1").first();
@@ -48,14 +49,16 @@ export function openHostedStore(db, cityAvailable) {
   }
 
   function prompt({ account: user, session }, day, now) {
+    const observed = canonicalCityId(session.observed_city, cityAvailable);
+    const expected = canonicalCityId(session.expected_city, cityAvailable);
     if (session.token_hash !== user.last_login_session || !(session.prompt_until > now)
-      || !cityAvailable(session.observed_city)
-      || scheduledCity(user.profile, day, cityAvailable) !== session.expected_city) return null;
-    return { observed: session.observed_city, expected: session.expected_city };
+      || observed === expected || !cityAvailable(observed)
+      || scheduledCity(user.profile, day, cityAvailable) !== expected) return null;
+    return { observed, expected };
   }
 
   function signInStatements(user, token, observation, now, day, previousToken) {
-    const observed = cityAvailable(observation) ? observation : null;
+    const observed = cityAvailable(observation) ? canonicalCityId(observation, cityAvailable) : null;
     const hash = digest(token);
     const expected = scheduledCity(user.profile, day, cityAvailable);
     const needsPrompt = observed != null && expected != null && observed !== expected
@@ -84,6 +87,14 @@ export function openHostedStore(db, cityAvailable) {
 
   return {
     settings,
+    async claimReleaseAnnouncement(sessionHash, tag, now) {
+      const result = await query(`
+        INSERT INTO release_announcements (user_id, release_tag)
+        SELECT user_id, ? FROM sessions WHERE token_hash = ? AND expires_at > ?
+        ON CONFLICT (user_id, release_tag) DO NOTHING
+      `, tag, sessionHash, now).run();
+      return result.meta.changes === 1;
+    },
     getSession,
     prompt,
     passwordCredential,
@@ -136,9 +147,9 @@ export function openHostedStore(db, cityAvailable) {
       if (validNonce(token)) await query("DELETE FROM sessions WHERE token_hash = ?", digest(token)).run();
     },
 
-    async visibleAccounts() {
-      const result = await query(`SELECT ${columns} ${fromAccounts}
-        WHERE json_extract(a.profile, '$.status') != 'hidden'`).all();
+    async visibleAccounts(includeHidden = false) {
+      const where = includeHidden ? "" : " WHERE json_extract(a.profile, '$.status') != 'hidden'";
+      const result = await query(`SELECT ${columns} ${fromAccounts}${where}`).all();
       return result.results.map(account);
     },
 

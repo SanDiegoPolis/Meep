@@ -14,20 +14,17 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
       <div class="stack">
         <section class="panel">
           <div class="panel-heading"><h2>成员资料</h2><span class="badge">均为选填</span></div>
-          <p class="hint">逐项选择是否向其他成员公开。</p>
           <div class="form-grid personal-fields"></div>
         </section>
         <section class="panel">
           <div class="panel-heading"><h2>地点与时段</h2></div>
-          <p class="hint">外出计划优先。同一优先级重叠时，后添加的优先。</p>
           <div class="form-grid base-cities"></div>
-          <div class="form-actions"><a class="button secondary small" href="#trips">管理外出计划</a></div>
         </section>
       </div>
       <aside class="panel">
         <h2>地图状态</h2>
         <div class="status-options" role="radiogroup" aria-label="地图状态"></div>
-        <p class="hint">隐身时，其他成员看不到你的地图位置或资料卡。</p>
+        <p class="hint">隐身时，只有管理员能在地图上查看你的展示城市和公开资料。</p>
         <div class="current-location"></div>
       </aside>
     </div>`;
@@ -258,20 +255,30 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
     add.insertAdjacentHTML("afterbegin", icon("plus"));
     const actions = el("div", "form-actions");
     actions.append(add);
+    const inverse = kind === "residence" ? button("反选老家时段", "button secondary small") : null;
+    if (inverse) {
+      actions.append(inverse);
+      inverse.addEventListener("click", () => {
+        for (const rule of rules.filter((item) => item.kind === "residence")) removeRule(rule);
+        appendRule({ kind: "residence", outsideHome: true }).firstControl.focus();
+      });
+    }
     const warning = el("p", "hint", "编辑旧时段时，请只保留一条。");
     warning.hidden = true;
     node.append(city, warning, list, actions);
     add.addEventListener("click", () => appendRule({ kind }).firstControl.focus());
-    return { node, list, add, actions, warning };
+    return { node, list, add, inverse, actions, warning };
   }
 
   function appendRule(initial) {
     const group = scheduleGroups[initial.kind];
     const rule = baseScheduleRow(initial, session.day, calendar.open, () => {
-      rules.splice(rules.indexOf(rule), 1);
-      rule.node.remove();
+      removeRule(rule);
+      if (rule.kind === "home" && !rules.some((item) => item.kind === "home")) {
+        for (const linked of rules.filter((item) => item.outsideHome)) removeRule(linked);
+      }
       updateScheduleControls();
-      (group.actions.hidden ? $("button", group.list) : group.add)?.focus();
+      (group.add.hidden ? $("button", group.list) : group.add)?.focus();
     });
     rules.push(rule);
     group.list.append(rule.node);
@@ -279,12 +286,26 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
     return rule;
   }
 
+  function removeRule(rule) {
+    rules.splice(rules.indexOf(rule), 1);
+    rule.node.remove();
+  }
+
   function updateScheduleControls() {
+    const hasHome = rules.some((rule) => rule.kind === "home");
+    const linked = rules.some((rule) => rule.outsideHome);
+    const atLimit = rules.length + savedTripCount >= 40;
     for (const [kind, group] of Object.entries(scheduleGroups)) {
       const count = rules.filter((rule) => rule.kind === kind).length;
-      group.actions.hidden = count > 0;
+      group.add.hidden = count > 0;
       group.warning.hidden = count < 2;
-      group.add.disabled = rules.length + savedTripCount >= 40;
+      group.add.disabled = atLimit;
+      if (group.inverse) {
+        group.inverse.hidden = linked;
+        group.inverse.disabled = !hasHome || (atLimit && count === 0);
+        group.inverse.title = hasHome ? "常驻地使用老家时段以外的日期" : "请先设置老家时段";
+      }
+      group.actions.hidden = group.add.hidden && (!group.inverse || group.inverse.hidden);
     }
   }
 
@@ -319,20 +340,20 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
   }
 
   function updateCurrent(value) {
-    current.replaceChildren(el("strong", "", value.profile.status === "hidden" ? "隐身中的城市" : "当前地图城市"),
+    current.replaceChildren(el("strong", "", value.profile.status === "hidden" ? "隐身中的城市" : "地图上显示的城市"),
       el("p", "hint", cityLabel(value.current) || "还没有可显示的城市"));
     if (!value.override) return;
     const time = new Intl.DateTimeFormat("zh-CN", {
       timeZone: session.timeZone, dateStyle: "medium", timeStyle: "short",
     }).format(value.override.expiresAt);
-    current.append(el("p", "hint", "临时更新至 " + time));
-    const end = button("结束临时更新", "button quiet small");
+    current.append(el("p", "hint", "地图会暂时显示这个城市，到 " + time + " 后恢复按你的地点设置显示。"));
+    const end = button("立即恢复", "button quiet small");
     end.addEventListener("click", async () => {
       end.disabled = true;
       try {
         await api("/api/override", "DELETE");
         updateCurrent(await api("/api/profile"));
-        notify("已恢复按资料显示地点");
+        notify("地图已恢复按你的地点设置显示");
       } catch (error) {
         notify(error.message, true);
         end.disabled = false;
@@ -519,49 +540,181 @@ function select(options, value) {
 function baseScheduleRow(initial, day, openCalendar, remove) {
   const { kind } = initial;
   const annual = initial.annual !== false;
-  const date = annual ? day.slice(5) : day;
   const node = el("section", "schedule base-schedule");
   const close = iconButton("删除此时段", "close");
   close.addEventListener("click", remove);
+  const mode = el("div", "base-schedule-mode field-wide");
+  const hint = el("p", "hint");
+  if (initial.outsideHome) {
+    hint.textContent = "使用老家时段以外的日期，自动跟随老家时段。";
+    mode.append(hint, close);
+    node.append(mode);
+    return {
+      node, kind, outsideHome: true, firstControl: close,
+      value: () => ({ kind, annual: true, outsideHome: true }),
+    };
+  }
+
+  let calendar = initial.calendar === "lunar" ? "lunar" : "solar";
+  const date = annual ? day.slice(5) : day;
+  const drafts = {
+    solar: calendar === "solar" ? [initial.start ?? date, initial.end ?? date] : [date, date],
+    lunar: calendar === "lunar" ? [initial.start ?? "", initial.end ?? ""] : ["", ""],
+  };
   const grid = el("div", "form-grid");
-  const start = dateField("开始日期", initial.start ?? date);
-  const end = dateField("结束日期", initial.end ?? date);
-  const mode = el("div", "base-schedule-mode field-wide field");
-  mode.append(el("p", "hint", annual
-    ? "每年重复。按月日填写，如 12-20 到 01-10（跨年）。"
-    : "旧单次时段，删除后可重新设置为每年重复。"), close);
-  grid.append(mode, start.field, end.field);
+  const makeField = (label) => {
+    const input = annual ? monthDayInput() : el("input");
+    if (!annual) {
+      input.type = "date";
+      input.readOnly = true;
+    }
+    const field = annual ? monthDayField(label, input, openCalendar, () => calendar) : labeled(label, input);
+    return { input, field };
+  };
+  const start = makeField("开始日期");
+  const end = makeField("结束日期");
+  if (annual) {
+    mode.append(calendarSwitch(kind === "home" ? "老家时段历法" : "常驻地时段历法", calendar, (selected) => {
+      drafts[calendar] = [start.input.value, end.input.value];
+      calendar = selected;
+      showDates();
+    }), close);
+    grid.append(mode, hint, start.field, end.field);
+    hint.classList.add("field-wide");
+  } else {
+    mode.append(hint, close);
+    grid.append(mode, start.field, end.field);
+  }
+  showDates();
   node.append(grid);
   return {
-    node, kind, firstControl: start.input,
-    value: () => ({ kind, annual, start: start.input.value.trim(), end: end.input.value.trim() }),
+    node, kind, firstControl: $(".calendar-option[aria-pressed=true]", mode) ?? start.input,
+    value: () => ({
+      kind, annual, start: start.input.value.trim(), end: end.input.value.trim(),
+      ...(calendar === "lunar" ? { calendar } : {}),
+    }),
   };
 
-  function dateField(label, value) {
-    const input = el("input");
-    input.type = annual ? "text" : "date";
-    input.value = value;
-    input.required = true;
-    input.readOnly = !annual;
+  function showDates() {
+    [start.input.value, end.input.value] = drafts[calendar];
     if (annual) {
-      input.placeholder = "MM-DD";
-      input.pattern = "[0-9]{2}-[0-9]{2}";
-      input.maxLength = 5;
+      start.input.dispatchEvent(new Event("input"));
+      end.input.dispatchEvent(new Event("input"));
     }
-    const field = labeled(label, input);
-    if (!annual) return { field, input };
-
-    const wrapper = el("div", "month-day-field");
-    const calendar = iconButton("选择" + label, "calendar");
-    calendar.classList.add("month-day-button");
-    calendar.setAttribute("aria-haspopup", "dialog");
-    calendar.addEventListener("click", () => openCalendar(input, label));
-    wrapper.append(field, calendar);
-    return { field: wrapper, input };
+    hint.textContent = !annual ? "旧单次时段，删除后可重新设置为每年重复。"
+      : calendar === "lunar" ? "按农历月日每年重复。小月的三十按廿九，闰月不能单独选择。"
+        : "按月日每年重复。起始月日晚于结束月日时跨年。";
   }
 }
 
-function monthDayPicker(day) {
+function calendarSwitch(label, initial, onChange) {
+  const control = el("div", "calendar-switch");
+  control.setAttribute("role", "group");
+  control.setAttribute("aria-label", label);
+  const solar = button("阳历", "calendar-option");
+  const lunar = button("农历", "calendar-option");
+  let startX;
+  let swiped = false;
+  control.append(solar, lunar);
+  choose(initial);
+  solar.addEventListener("click", () => choose("solar"));
+  lunar.addEventListener("click", () => choose("lunar"));
+  control.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    const selected = event.key === "ArrowLeft" ? "solar" : "lunar";
+    choose(selected);
+    (selected === "solar" ? solar : lunar).focus();
+  });
+  control.addEventListener("pointerdown", (event) => {
+    startX = event.clientX;
+    swiped = false;
+  });
+  control.addEventListener("pointercancel", () => { startX = undefined; });
+  control.addEventListener("pointerup", (event) => {
+    const offset = event.clientX - startX;
+    startX = undefined;
+    if (Math.abs(offset) >= 24) {
+      swiped = true;
+      choose(offset > 0 ? "lunar" : "solar");
+    }
+  });
+  control.addEventListener("click", (event) => {
+    if (swiped && event.detail) event.stopPropagation();
+  }, true);
+  return control;
+
+  function choose(selected) {
+    if (control.dataset.calendar === selected) return;
+    const ready = control.dataset.calendar !== undefined;
+    control.dataset.calendar = selected;
+    solar.setAttribute("aria-pressed", String(selected === "solar"));
+    lunar.setAttribute("aria-pressed", String(selected === "lunar"));
+    if (ready) onChange(selected);
+  }
+}
+
+export function monthDayInput() {
+  const input = el("input");
+  input.type = "text";
+  input.required = true;
+  input.placeholder = "MM-DD";
+  input.pattern = "[0-9]{2}-[0-9]{2}";
+  input.maxLength = 5;
+  return input;
+}
+
+export function monthDayField(label, input, openCalendar, calendar) {
+  const wrapper = el("div", "month-day-field");
+  const numericField = labeled(label, input);
+  const open = iconButton("选择" + label, "calendar");
+  open.classList.add("month-day-button");
+  open.setAttribute("aria-haspopup", "dialog");
+  const showCalendar = () => openCalendar(input, label, calendar?.());
+  open.addEventListener("click", showCalendar);
+  wrapper.append(numericField);
+  if (calendar) {
+    const date = el("input");
+    date.type = "text";
+    date.readOnly = true;
+    date.placeholder = "选择农历日期";
+    date.setAttribute("aria-label", "农历" + label);
+    date.setAttribute("aria-haspopup", "dialog");
+    date.addEventListener("click", showCalendar);
+    date.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      showCalendar();
+    });
+    const lunarField = labeled(label, date);
+    wrapper.append(lunarField);
+    input.addEventListener("input", () => {
+      const lunar = calendar() === "lunar";
+      numericField.hidden = input.disabled = lunar;
+      lunarField.hidden = !lunar;
+      if (lunar) {
+        const [month, day] = input.value.split("-").map(Number);
+        date.value = month >= 1 && month <= 12 && day >= 1 && day <= 30
+          ? lunarMonths[month - 1] + lunarDayLabel(day) : "";
+      }
+    });
+  }
+  wrapper.append(open);
+  return wrapper;
+}
+
+const lunarMonths = ["正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "冬月", "腊月"];
+const lunarDigits = "一二三四五六七八九十";
+
+function lunarDayLabel(date) {
+  if (date <= 10) return "初" + lunarDigits[date - 1];
+  if (date < 20) return "十" + lunarDigits[date - 11];
+  if (date === 20) return "二十";
+  if (date === 30) return "三十";
+  return "廿" + lunarDigits[date - 21];
+}
+
+export function monthDayPicker(day) {
   const dialog = el("dialog", "location-dialog month-day-dialog");
   const title = el("h2");
   title.id = "month-day-title";
@@ -570,11 +723,12 @@ function monthDayPicker(day) {
   close.addEventListener("click", () => dialog.close());
   const header = el("div", "month-day-header");
   header.append(title, close);
-  const month = select(Array.from({ length: 12 }, (_, index) => [String(index + 1), (index + 1) + " 月"]), "");
+  const month = el("select");
   const days = el("div", "month-day-grid");
   dialog.append(header, labeled("月份", month), days);
   month.addEventListener("change", renderDays);
   let target;
+  let lunar = false;
 
   days.addEventListener("keydown", (event) => {
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
@@ -586,11 +740,17 @@ function monthDayPicker(day) {
 
   return {
     dialog,
-    open(input, label) {
+    open(input, label, calendar = "solar") {
       target = input;
-      title.textContent = "选择" + label;
+      lunar = calendar === "lunar";
+      title.textContent = (lunar ? "选择农历" : "选择") + label;
+      month.replaceChildren(...lunarMonths.map((name, index) => {
+        const option = el("option", "", lunar ? name : (index + 1) + " 月");
+        option.value = String(index + 1);
+        return option;
+      }));
       const current = Number(input.value.slice(0, 2));
-      month.value = String(current >= 1 && current <= 12 ? current : Number(day.slice(5, 7)));
+      month.value = String(current >= 1 && current <= 12 ? current : lunar ? 1 : Number(day.slice(5, 7)));
       renderDays();
       dialog.showModal();
       month.focus();
@@ -599,16 +759,17 @@ function monthDayPicker(day) {
 
   function renderDays() {
     const current = Number(month.value);
-    const count = new Date(Date.UTC(2000, current, 0)).getUTCDate();
+    const count = lunar ? 30 : new Date(Date.UTC(2000, current, 0)).getUTCDate();
     const prefix = String(current).padStart(2, "0") + "-";
     days.replaceChildren(...Array.from({ length: count }, (_, index) => {
       const date = index + 1;
       const value = prefix + String(date).padStart(2, "0");
-      const choice = button(String(date), "button quiet small");
-      choice.setAttribute("aria-label", current + "月" + date + "日");
+      const choice = button(lunar ? lunarDayLabel(date) : String(date), "button quiet small");
+      choice.setAttribute("aria-label", lunar ? lunarMonths[current - 1] + lunarDayLabel(date) : current + "月" + date + "日");
       if (target.value === value) choice.setAttribute("aria-current", "date");
       choice.addEventListener("click", () => {
         target.value = value;
+        target.dispatchEvent(new Event("input", { bubbles: true }));
         dialog.close();
       });
       return choice;

@@ -13,17 +13,21 @@ function canonicalTimeZone(zone) {
 }
 
 export function createCityCatalog(rows, timeZones) {
-  const index = rows.map(([id, name, local, cc, region, codes, lat, lon, population, aliases]) => {
+  const places = rows.map(([id, name, local, cc, region, codes, lat, lon, population, aliases, cityId = id]) => {
     const country = countries.of(cc);
     const city = { id, name: local || name, region, country, cc, lat, lon };
     const primary = [name, local].filter(Boolean).map(cityKey);
     const names = [...new Set([...primary, ...aliases.map(cityKey)])];
     const locationKey = key([city.name, region, country].filter(Boolean).join(" "));
-    return { city, names, primary, locationKey, regionKeys: new Set([region, ...codes].map(key)), population };
+    return { city, cityId, names, primary, locationKey, regionKeys: new Set([region, ...codes].map(key)), population };
   }).sort((a, b) => b.population - a.population);
+  const index = places.filter(({ city, cityId }) => city.id === cityId);
   const byId = new Map(index.map(({ city }) => [city.id, city]));
   const byCountry = new Map();
-  for (const entry of index) {
+  for (const entry of places) {
+    const canonical = byId.get(entry.cityId);
+    if (!canonical) continue;
+    byId.set(entry.city.id, canonical);
     if (!byCountry.has(entry.city.cc)) byCountry.set(entry.city.cc, []);
     byCountry.get(entry.city.cc).push(entry);
   }
@@ -47,13 +51,14 @@ export function createCityCatalog(rows, timeZones) {
       const earthRadiusKm = 6371;
       let closest = null;
       let best = Math.sin(maxDistanceKm / (2 * earthRadiusKm)) ** 2;
-      for (const { city } of index) {
+      for (const { city, cityId } of places) {
+        if (cityId == null) continue;
         const latitudePart = Math.sin((city.lat - lat) * radians / 2) ** 2;
         const longitudePart = Math.sin((city.lon - lon) * radians / 2) ** 2;
         const distance = latitudePart + latitudeCosine * Math.cos(city.lat * radians) * longitudePart;
         if (distance < best) {
           best = distance;
-          closest = city;
+          closest = byId.get(cityId);
         }
       }
       return closest;
@@ -72,7 +77,7 @@ export function createCityCatalog(rows, timeZones) {
     countryView(code) {
       const entries = byCountry.get(code);
       if (!entries) return null;
-      if (!countryViews.has(code)) countryViews.set(code, boundsForCountry(code, entries));
+      if (!countryViews.has(code)) countryViews.set(code, boundsForCountry(code, entries.filter(({ city, cityId }) => city.id === cityId)));
       return countryViews.get(code);
     },
     search(query) {
@@ -100,8 +105,9 @@ export function createCityCatalog(rows, timeZones) {
       const regional = matches.filter((entry) => regionKey && entry.regionKeys.has(regionKey));
       const pool = regional.length ? regional : matches;
       const primary = pool.filter((entry) => entry.primary.includes(needle));
-      if (primary.length === 1) return primary[0].city.id;
-      return pool.length === 1 ? pool[0].city.id : null;
+      const primaryCities = primary.filter(({ city, cityId }) => city.id === cityId);
+      const ids = new Set((primaryCities.length ? primaryCities : primary.length ? primary : pool).map(({ cityId }) => cityId));
+      return ids.size === 1 ? ids.values().next().value : null;
     },
   };
 }

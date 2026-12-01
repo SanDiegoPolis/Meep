@@ -1,4 +1,4 @@
-import { isDay, isMonthDay } from "./location.js";
+import { isDay, isLunarMonthDay, isMonthDay } from "./location.js";
 
 export const fields = [
   { key: "nickname", label: "昵称", maxLength: 32, defaultPublic: true },
@@ -98,21 +98,30 @@ export function validateProfile(payload, cities, previousProfile, settings) {
     if (typeof rule?.kind !== "string" || !Object.hasOwn(scheduleLabels, rule.kind)) {
       throw new HttpError(400, "请设置有效的时段地点类型。");
     }
-    const { kind, annual, start, end } = rule;
+    const { kind, annual, start, end, calendar, outsideHome } = rule;
     const label = kind === "trip" ? scheduleLabels.trip + " " + ++tripCount : scheduleLabels[kind];
     if (typeof annual !== "boolean") throw new HttpError(400, label + "的重复方式无效。");
+    if (calendar !== undefined && (calendar !== "lunar" || kind === "trip" || !annual || outsideHome)) {
+      throw new HttpError(400, "每年重复的老家和常驻地时段可以单独选择农历。");
+    }
+    if (outsideHome !== undefined && (outsideHome !== true || kind !== "residence" || !annual)) {
+      throw new HttpError(400, "常驻地反选设置无效。");
+    }
     if (kind === "trip") {
       if (baseOnly) throw new HttpError(400, "请在「外出计划」页面保存。");
-      if (annual) throw new HttpError(400, label + "需要填写具体日期。");
       return validateTripPlan(rule, cities, label);
     }
-    const validateDate = annual ? isMonthDay : isDay;
+    if (!profile[kind]) throw new HttpError(400, "请先为「" + label + "」选择城市。");
+    if (outsideHome) return { kind, annual, outsideHome: true };
+    const validateDate = calendar === "lunar" ? isLunarMonthDay : annual ? isMonthDay : isDay;
     if (!validateDate(start) || !validateDate(end) || (!annual && start > end)) {
       throw new HttpError(400, "请为「" + label + "」填写有效的起止日期。");
     }
-    if (!profile[kind]) throw new HttpError(400, "请先为「" + label + "」选择城市。");
-    return { kind, annual, start, end };
+    return { kind, annual, start, end, ...(calendar === "lunar" ? { calendar } : {}) };
   });
+  if (profile.rules.some((rule) => rule.outsideHome) && !profile.rules.some((rule) => rule.kind === "home")) {
+    throw new HttpError(400, "请先设置老家时段，再反选常驻地时段。");
+  }
   for (const [kind, label] of [["home", "老家"], ["residence", "常驻地"]]) {
     const rules = profile.rules.filter((rule) => rule.kind === kind);
     const previous = previousProfile.rules.filter((rule) => rule.kind === kind);
@@ -128,18 +137,20 @@ export function validateProfile(payload, cities, previousProfile, settings) {
 }
 
 export function validateTripPlan(plan, cities, label = "外出计划") {
-  const { start, end } = plan ?? {};
-  if (!isDay(start) || !isDay(end) || start > end) {
+  const { start, end, annual = false } = plan ?? {};
+  const validateDate = annual === true ? isMonthDay : isDay;
+  if (typeof annual !== "boolean" || !validateDate(start) || !validateDate(end) || (!annual && start > end)) {
     throw new HttpError(400, "请为「" + label + "」填写有效的起止日期。");
   }
   const message = "请为「" + label + "」选择外出城市。";
   const city = optionalCity(plan.city, cities, message);
   if (!city) throw new HttpError(400, message);
-  return { kind: "trip", annual: false, start, end, city };
+  return { kind: "trip", annual, start, end, city };
 }
 
 function sameDates(rule, other) {
-  return rule.annual === other.annual && rule.start === other.start && rule.end === other.end;
+  return rule.annual === other.annual && rule.calendar === other.calendar && rule.outsideHome === other.outsideHome
+    && rule.start === other.start && rule.end === other.end;
 }
 
 function field(value, label, maxLength) {
@@ -152,10 +163,9 @@ function field(value, label, maxLength) {
 
 function optionalCity(id, cities, message = "请从城市搜索结果中选择地点。") {
   if (id == null) return null;
-  if (!Number.isSafeInteger(id) || !cities.get(id)) {
-    throw new HttpError(400, message);
-  }
-  return id;
+  const city = Number.isSafeInteger(id) ? cities.get(id) : null;
+  if (!city) throw new HttpError(400, message);
+  return city.id;
 }
 
 export function publicFields(profile, settings, cities, avatar) {

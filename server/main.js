@@ -6,6 +6,7 @@ import { loadCities } from "./cities.js";
 import { previewProviders, seedDemo } from "./demo.js";
 import { createGeoDetector } from "./geoip.js";
 import { createProviders } from "./oauth.js";
+import { createReleaseFeed } from "./releases.js";
 import { openStore } from "./store.js";
 
 const demo = process.argv.includes("--demo");
@@ -39,6 +40,7 @@ const store = openStore(file, cities.get);
 if (demo) seedDemo(store);
 const server = createApp({
   store, cities, demo, preview, liveTest, legacyLogin, origin: url.origin,
+  latestRelease: createReleaseFeed(),
   timeZone: process.env.SITE_TIME_ZONE || "Asia/Shanghai",
   providers: preview ? previewProviders(url.origin) : localMode ? {} : createProviders(process.env),
   delivery,

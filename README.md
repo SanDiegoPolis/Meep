@@ -19,6 +19,8 @@ npm run demo
 
 用 `npm start` 启动本机站点后，可以注册用户名和密码。账号和资料保存在 SQLite，重启后仍可登录。
 
+网站通过 GitHub 的公开接口读取 Meep 最新正式 Release。登录账号每个版本会收到一次开屏公告，记录存于站点数据库。请求结果缓存五分钟。演示模式重启时会清空示例账号的公告记录。 [GitHub Release 接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+
 ## 正式部署
 
 Linux 服务器可以通过 GitHub Actions 自动测试并发布。首次配置见 [CI/CD 部署指南](deploy/README.md)。
@@ -112,5 +114,16 @@ MUA Union OAuth 是为项目作者的个人使用场景保留的可选登录方�
 
 - 静态底图来自 Natural Earth 1:110m Land。 [Natural Earth 使用条款](https://www.naturalearthdata.com/about/terms-of-use/)
 - 城市目录来自 GeoNames 的 `cities5000.zip` 和 `admin1CodesASCII.txt`，并补充了常用中文地名。 [GeoNames 数据及署名](https://www.geonames.org/export)
+- 农历月首来自香港特别行政区政府、香港天文台及 DATA.GOV.HK 提供的 1901–2100 年公历与农历对照表。可用 `node scripts/prepare-lunar-calendar.mjs` 更新离线索引。 [香港天文台公历与农历对照表](https://www.hko.gov.hk/sc/gts/time/conversion.htm)
 
 底图和城市目录随项目提供。要更新数据，将 Natural Earth 的 `ne_110m_land.geojson` 保存为 `land.geojson`，与上述两个 GeoNames 文件放在同一目录，然后运行 `python scripts/prepare-geography.py <数据目录>`。
+
+生成简体城市名和拼音时，另将 GeoNames 的 `CN.zip`、`HK.zip`、`MO.zip`、`TW.zip`、`alternateNamesV2.zip` 和 AreaCity 的 `area-4.csv` 放在数据目录。安装 `opencc-python-reimplemented==0.1.7` 和 `pypinyin==0.55.0` 后，运行 `python scripts/localize-chinese-cities.py <数据目录>`。可用 `--unresolved` 输出缺少可靠中文名的条目。 [GeoNames 数据下载](https://download.geonames.org/export/dump/) [AreaCity 行政区划目录](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov)
+
+全球首都和人口 50 万以上城市的简体中文名使用同一个生成脚本。数据目录还需包含 GeoNames 的 `countryInfo.txt`，脚本会结合 `cities5000.zip` 中的首都及政府驻地标记。可将公开的外国地名译名 CSV 保存为 `naer-foreign-names.csv`，按原名和坐标补充中文名。只更新国外城市时加 `--world-only`。 [GeoNames 地名分类](https://www.geonames.org/export/codes.html) [国家教育研究院外国地名译名](https://data.gov.tw/dataset/15211)
+
+`scripts/world-city-translations.json` 按 GeoNames 编号收录 Wikidata、Natural Earth 等来源的补充译名，也包含缺少通行译名时使用的音译。人口未达到 50 万的主要城市由 Natural Earth 5.1.2 的世界城市标记或百万人口都会区估算补充。南非三个首都都收录。 [Wikidata 的 GeoNames 编号属性](https://www.wikidata.org/wiki/Property:P1566) [Natural Earth 城市点数据](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/) [南非政府资料](https://www.gov.za/about-sa/south-africa-glance-1)
+
+可用香港地政总署地名服务补充香港地名。将 `GEO_PLACE_NAME` 的 WGS 84 GeoJSON 导出为 `hk-places.geojson`，将 ArcGIS REST 的 `PLACE_NAME` 表查询结果保存为 `hk-names-*.json`，一起放进数据目录。 [香港地政总署地名数据](https://data.gov.hk/sc-data/dataset/hk-landsd-openmap-landsd-geographic-name) [查询方式](https://portal.csdi.gov.hk/csdi-webpage/doc/GeoSpatialServices/)
+
+完成地名转换后，用 `python scripts/prepare-chinese-city-tiers.py <geojson.zip> <tw-townships.geojson>` 生成城市级列表和旧地点归属。此步骤需要 Shapely 2，并使用 amap-shp 发布的 WGS84 区县边界、国土测绘中心的乡镇市区界线。地级行政区域和县级市保留，省直辖且无上级城市的县级行政区按其自身显示。边界仅用于离线归并，网站运行时只加载生成的城市目录。 [amap-shp WGS84 边界](https://github.com/ZhaJiMan/amap-shp/releases/tag/v2025.12.1) [乡镇市区界线原始数据](https://data.gov.tw/dataset/7441) [转换后的 GeoJSON](https://geo.maderaojen.me/datasets/tw-townships/releases/v1/2026-07-04.1/data.geojson)

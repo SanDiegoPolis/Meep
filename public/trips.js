@@ -1,5 +1,5 @@
-import { cityPicker, labeled } from "./forms.js";
-import { $, api, button, cityLabel, el, heading, notify } from "./ui.js";
+import { cityPicker, labeled, monthDayField, monthDayInput, monthDayPicker } from "./forms.js";
+import { $, api, button, cityLabel, dateRange, el, heading, notify } from "./ui.js";
 
 const templates = [
   ["brief", "简洁通知", (date, city) => `${date} 我会在${city}，想见面的朋友可以私聊我。`],
@@ -24,11 +24,20 @@ export function renderTrips(main, initial, day, onSessionExpired) {
 
   const fields = el("fieldset", "trip-fields");
   const citySlot = el("div");
+  const repeat = el("input");
+  repeat.type = "checkbox";
+  const repeatControl = el("label", "trip-repeat");
+  repeatControl.append(repeat, "每年重复");
   const dateGrid = el("div", "form-grid");
   const start = dateInput();
   const end = dateInput();
   dateGrid.append(labeled("开始日期", start), labeled("结束日期", end));
-  fields.append(citySlot, dateGrid);
+  const calendar = monthDayPicker(day);
+  const annualGrid = el("div", "form-grid");
+  const annualStart = monthDayInput();
+  const annualEnd = monthDayInput();
+  annualGrid.append(monthDayField("开始日期", annualStart, calendar.open), monthDayField("结束日期", annualEnd, calendar.open));
+  fields.append(citySlot, repeatControl, dateGrid, annualGrid);
   const submit = button("保存计划", "button primary");
   submit.type = "submit";
   const saveError = el("p", "error trip-feedback");
@@ -75,11 +84,14 @@ export function renderTrips(main, initial, day, onSessionExpired) {
   const deleteActions = el("div", "dialog-actions");
   deleteActions.append(cancelDelete, confirmDelete);
   deleteDialog.append(deleteTitle, deleteDetails, deleteActions);
-  main.replaceChildren(heading("外出计划"), layout, deleteDialog);
+  main.replaceChildren(heading("外出计划"), layout, deleteDialog, calendar.dialog);
 
   newPlan.addEventListener("click", () => selectPlan(undefined, true));
-  start.addEventListener("input", updatePreview);
-  end.addEventListener("input", updatePreview);
+  for (const input of [start, end, annualStart, annualEnd]) input.addEventListener("input", updatePreview);
+  repeat.addEventListener("change", () => {
+    updateDateMode();
+    updatePreview();
+  });
   template.addEventListener("change", updatePreview);
   copy.addEventListener("click", async () => {
     if (await writeClipboard(preview.value)) notify("已复制文案");
@@ -94,8 +106,9 @@ export function renderTrips(main, initial, day, onSessionExpired) {
     try {
       const id = city.value();
       if (!id) throw new Error("请从搜索结果中选择外出城市。");
-      if (start.value > end.value) throw new Error("结束日期不能早于开始日期。");
-      plan = { city: id, start: start.value, end: end.value };
+      const dates = selectedDates();
+      if (!dates.annual && dates.start > dates.end) throw new Error("结束日期不能早于开始日期。");
+      plan = { city: id, ...dates };
     } catch (error) {
       saveError.textContent = error.message;
       return;
@@ -124,13 +137,17 @@ export function renderTrips(main, initial, day, onSessionExpired) {
     newPlan.hidden = !trip;
     city = cityPicker("外出城市", trip?.city, { onChange: updatePreview });
     citySlot.replaceChildren(city.node);
-    start.value = trip?.start ?? day;
-    end.value = trip?.end ?? day;
+    repeat.checked = trip?.annual === true;
+    start.value = !trip?.annual && trip ? trip.start : day;
+    end.value = !trip?.annual && trip ? trip.end : day;
+    annualStart.value = trip?.annual ? trip.start : start.value.slice(5);
+    annualEnd.value = trip?.annual ? trip.end : end.value.slice(5);
+    updateDateMode();
     saveError.textContent = "";
     if (!trip && !state.canAdd) saveError.textContent = "地点时段已满。删除一条旧计划后可以继续添加。";
     renderList();
     updatePreview();
-    if (focus) ($("input", city.node) ?? start).focus();
+    if (focus) ($("input", city.node) ?? (repeat.checked ? annualStart : start)).focus();
   }
 
   function renderList() {
@@ -138,7 +155,7 @@ export function renderTrips(main, initial, day, onSessionExpired) {
       const row = el("li", index === activeIndex ? "selected" : "");
       const info = el("div", "trip-summary");
       info.append(el("strong", "", cityLabel(trip.city) || "待更新的城市"),
-        el("span", "hint", dateRange(trip.start, trip.end)));
+        el("span", "hint", dateRange(trip.start, trip.end, trip.annual)));
       const actions = el("div", "trip-row-actions");
       const edit = button("编辑", "button secondary small");
       const remove = button("删除", "button quiet small");
@@ -146,7 +163,7 @@ export function renderTrips(main, initial, day, onSessionExpired) {
       remove.addEventListener("click", () => {
         if (busy) return;
         deletionIndex = index;
-        deleteDetails.textContent = (cityLabel(trip.city) || "待更新的城市") + " · " + dateRange(trip.start, trip.end);
+        deleteDetails.textContent = (cityLabel(trip.city) || "待更新的城市") + " · " + dateRange(trip.start, trip.end, trip.annual);
         deleteDialog.showModal();
       });
       actions.append(edit, remove);
@@ -179,10 +196,22 @@ export function renderTrips(main, initial, day, onSessionExpired) {
   function updatePreview() {
     const place = city.choice();
     const [,, format] = templates.find(([key]) => key === template.value);
-    preview.value = place && start.value && end.value && start.value <= end.value
-      ? format(dateRange(start.value, end.value), place.name) : "";
+    const { start, end, annual } = selectedDates();
+    const ready = annual ? [start, end].every((date) => /^[0-9]{2}-[0-9]{2}$/.test(date)) : start && end && start <= end;
+    preview.value = place && ready ? format(dateRange(start, end, annual), place.name) : "";
     copyHelp.textContent = "";
     updateControls();
+  }
+
+  function selectedDates() {
+    return repeat.checked
+      ? { start: annualStart.value, end: annualEnd.value, annual: true }
+      : { start: start.value, end: end.value, annual: false };
+  }
+
+  function updateDateMode() {
+    dateGrid.hidden = start.disabled = end.disabled = repeat.checked;
+    annualGrid.hidden = annualStart.disabled = annualEnd.disabled = !repeat.checked;
   }
 
   function setBusy(value) {
@@ -215,17 +244,6 @@ function dateInput() {
   input.type = "date";
   input.required = true;
   return input;
-}
-
-function dateRange(start, end) {
-  const first = dateLabel(start, true);
-  if (start === end) return first;
-  return first + "至" + dateLabel(end, start.slice(0, 4) !== end.slice(0, 4));
-}
-
-function dateLabel(day, includeYear) {
-  const [year, month, date] = day.split("-");
-  return (includeYear ? year + "年" : "") + Number(month) + "月" + Number(date) + "日";
 }
 
 async function writeClipboard(text) {

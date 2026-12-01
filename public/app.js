@@ -24,10 +24,59 @@ async function boot() {
     session = await readSession();
     await renderPage();
     showAuthResult();
-    showLocationPrompt();
+    showStartupNotices();
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
+}
+
+function showStartupNotices() {
+  showLocationPrompt();
+  void checkReleaseAnnouncement();
+}
+
+async function checkReleaseAnnouncement() {
+  const accountId = session.viewer?.id;
+  if (!accountId || onboarding) return;
+  if (dialog.open) {
+    dialog.addEventListener("close", checkReleaseAnnouncement, { once: true });
+    return;
+  }
+  try {
+    const { release } = await api("/api/releases/announcement", "POST");
+    if (release && session.viewer?.id === accountId) showReleaseAnnouncement(release);
+  } catch {
+    // A temporary announcement failure should not interrupt the rest of the site.
+  }
+}
+
+function showReleaseAnnouncement({ tag, notes, url }) {
+  const popup = el("dialog", "location-dialog release-preview");
+  const title = el("h2", "", "面基地图更新了");
+  title.id = "release-preview-title";
+  popup.setAttribute("aria-labelledby", title.id);
+  const release = el("div", "release-preview-label");
+  release.append(el("span", "", "更新公告"), el("span", "badge", tag));
+  popup.append(release, title);
+  if (notes.length) {
+    const list = el("ul", "release-preview-notes");
+    for (const note of notes) list.append(el("li", "", note));
+    popup.append(list);
+  }
+  const actions = el("div", "dialog-actions");
+  const details = el("a", "button secondary", "查看发布说明");
+  details.href = url;
+  details.target = "_blank";
+  details.rel = "noopener noreferrer";
+  details.addEventListener("click", () => popup.close());
+  const dismiss = button("知道了", "button primary");
+  dismiss.autofocus = true;
+  dismiss.addEventListener("click", () => popup.close());
+  actions.append(details, dismiss);
+  popup.append(actions);
+  popup.addEventListener("close", () => popup.remove(), { once: true });
+  document.body.append(popup);
+  popup.showModal();
 }
 
 async function renderPage() {
@@ -48,7 +97,7 @@ async function renderPage() {
     map = mountMap(main, session, loginDemo, resetSession, async (path, credentials) => {
       await api(path, "POST", credentials);
       await resetSession({ newMember: path === "/api/register/password" });
-      showLocationPrompt();
+      showStartupNotices();
     });
     return;
   }
@@ -66,7 +115,13 @@ async function renderPage() {
         renderHeader("profile");
       }
       notify("资料已保存");
-    }, { onboarding, onGuideEnd: () => { onboarding = false; } });
+    }, {
+      onboarding,
+      onGuideEnd: () => {
+        onboarding = false;
+        void checkReleaseAnnouncement();
+      },
+    });
     else if (view === "trips") renderTrips(main, data, session.day, resetSession);
     else renderAdmin(main, data, session.fields);
   } catch (error) {
@@ -122,7 +177,7 @@ async function loginDemo(account, actions) {
   try {
     await api("/api/demo", "POST", { account });
     await resetSession();
-    showLocationPrompt();
+    showStartupNotices();
   } catch (error) {
     notify(error.message, true);
   } finally {

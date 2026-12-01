@@ -1,12 +1,16 @@
-import { $, api, avatar, cityLabel, el, heading, icon, iconButton, statusPill } from "./ui.js";
+import { $, api, avatar, cityLabel, dateRange, el, heading, icon, iconButton, statusPill } from "./ui.js";
 import { mountMapView } from "./map-view.js";
 import { mountLogin } from "./login.js";
 
 const collator = new Intl.Collator("zh-CN");
 const nickname = (member) => member.nickname || "社区成员";
+const compareByNickname = (a, b) => collator.compare(nickname(a), nickname(b));
+const nextVisitDate = (member) => member.visit.periods?.[0]?.start ?? "9999-12-31";
 
 export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) {
-  main.replaceChildren(heading("世界地图", "网站会保留最近一次识别到的登录城市。"));
+  const title = heading("世界地图", "网站会保留最近一次识别到的登录城市。");
+  title.classList.add("map-hero");
+  main.replaceChildren(title);
 
   const layout = el("div", "map-layout");
   layout.innerHTML = `
@@ -22,14 +26,23 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
         <span class="map-count"></span>
       </div>
     </section>
-    <aside class="panel ${session.viewer ? "roster" : ""}" aria-label="地图成员"></aside>`;
+    <aside class="map-sidebar" data-list="nearby">
+      ${session.viewer ? `
+        <div class="map-list-switch" role="group" aria-label="地图成员列表">
+          <button type="button" data-list="nearby" aria-controls="map-nearby" aria-pressed="true">同城与来访</button>
+          <button type="button" data-list="roster" aria-controls="map-roster" aria-pressed="false">地图成员</button>
+        </div>
+        <section id="map-nearby" class="panel city-overview" aria-label="同城与来访" hidden></section>` : ""}
+      <section id="map-roster" class="panel ${session.viewer ? "roster" : ""} map-roster" aria-label="地图成员"></section>
+    </aside>`;
   main.append(layout);
 
   const stage = $(".map-stage", layout);
   const pins = $(".map-pins", layout);
   const empty = $(".map-mask", layout);
   const count = $(".map-count", layout);
-  const roster = $(".panel", layout);
+  const roster = $(".map-roster", layout);
+  const overview = $(".city-overview", layout);
   const controls = new AbortController();
   const { signal } = controls;
   const popover = createPopover(session.fields, signal);
@@ -40,9 +53,16 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   let message = "";
   let fetching = false;
   let queued = false;
-  const view = mountMapView(stage, session.mapCountry, renderPins, signal);
+  const view = mountMapView(stage, $(".map-footer", layout), session.mapCountry, renderPins, signal);
 
   if (session.viewer) {
+    const sidebar = $(".map-sidebar", layout);
+    const tabs = sidebar.querySelectorAll(".map-list-switch button");
+    for (const tab of tabs) tab.addEventListener("click", () => {
+      sidebar.dataset.list = tab.dataset.list;
+      for (const option of tabs) option.setAttribute("aria-pressed", String(option === tab));
+      popover.close();
+    }, { signal });
     roster.innerHTML = `
       <div class="panel-heading"><h2>地图成员</h2><span class="badge" id="roster-count">—</span></div>
       <label class="searchbox">${icon("search")}<input type="search" maxlength="80" placeholder="搜索昵称或城市" aria-label="搜索地图成员"></label>
@@ -119,25 +139,75 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   function renderPins() {
     if (!session.viewer) return;
     popover.close();
-    const groups = cluster(visibleMembers(), view.point, stage.clientWidth, stage.clientHeight);
+    const { clientWidth: width, clientHeight: height } = stage;
+    const style = getComputedStyle(stage);
+    const pinHeight = parseFloat(style.getPropertyValue("--map-pin-height"));
+    const nameWidth = parseFloat(style.getPropertyValue("--map-pin-name-width"));
+    const groups = cluster(visibleMembers(), view.point, width, height, pinHeight, nameWidth);
     const nodes = groups.map((group) => {
       const member = group.members[0];
       const pin = el("button", "map-pin" + (!member.nickname && group.members.length === 1 ? " only-avatar" : ""));
-      if (group.x < .045) pin.classList.add("edge-left");
-      if (group.x > .955) pin.classList.add("edge-right");
+      const isHidden = group.members.length === 1 && member.status === "hidden";
+      pin.classList.toggle("hidden-member-pin", isHidden);
+      const halfWidth = pinWidth(group, nameWidth) / 2;
+      if (group.x * width < halfWidth) pin.classList.add("edge-left");
+      if ((1 - group.x) * width < halfWidth) pin.classList.add("edge-right");
       pin.type = "button";
       pin.style.left = group.x * 100 + "%";
-      pin.style.top = group.y * 100 + "%";
+      pin.style.top = "clamp(" + pinHeight / 2 + "px, " + group.y * 100 + "%, calc(100% - " + pinHeight / 2 + "px))";
       pin.append(avatar(member, "pin-avatar"));
       if (member.nickname) pin.append(el("span", "pin-name", member.nickname));
       if (group.members.length > 1) pin.append(el("span", "pin-count", "+" + (group.members.length - 1)));
       pin.setAttribute("aria-label", group.members.length > 1
         ? group.members.length + " 位相邻成员"
-        : member.city.name + " · " + nickname(member));
+        : member.city.name + " · " + nickname(member) + (isHidden ? " · 隐身" : ""));
       popover.bind(pin, group.members);
       return pin;
     });
     pins.replaceChildren(...nodes);
+  }
+
+  function renderCityOverview(data) {
+    overview.hidden = false;
+    const header = el("div", "panel-heading");
+    header.append(el("h2", "", "同城与来访"));
+    overview.replaceChildren(header);
+    if (!data) {
+      const link = el("a", "button secondary small", "设置城市");
+      link.href = "#profile";
+      overview.append(el("p", "hint", "设置老家或常驻地后，即可查看同城和来访成员。"), link);
+      return;
+    }
+    const city = el("span", "badge", data.city.name);
+    city.title = cityLabel(data.city);
+    header.append(city);
+    const membersById = new Map(members.map((member) => [member.id, member]));
+    const sameCity = data.sameCityIds.map((id) => membersById.get(id)).filter(Boolean).sort(compareByNickname);
+    const visitors = data.visitors.map((member) => ({
+      ...(membersById.get(member.id) ?? member),
+      visit: { city: data.city, periods: member.visitPeriods },
+    })).sort((a, b) => nextVisitDate(a).localeCompare(nextVisitDate(b)) || compareByNickname(a, b));
+    for (const [title, people, emptyMessage] of [
+      ["同城成员", sameCity, "暂无同城成员。"],
+      ["计划来访", visitors, "暂无计划来访的成员。"],
+    ]) {
+      const group = el("section", "city-overview-group");
+      const heading = el("div", "panel-heading city-overview-heading");
+      heading.append(el("h3", "", title), el("span", "badge", people.length + " 人"));
+      group.append(heading);
+      if (people.length) {
+        const list = el("div", "roster-list city-overview-list");
+        for (const person of people) {
+          const row = memberRow(person, statusPill(person.status));
+          popover.bind(row, [person], { preview: false });
+          list.append(row);
+        }
+        group.append(list);
+      } else {
+        group.append(el("p", "hint", emptyMessage));
+      }
+      overview.append(group);
+    }
   }
 
   async function refresh() {
@@ -150,13 +220,14 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
     try {
       const data = await api("/api/map", "GET", undefined, signal);
       if (signal.aborted) return;
-      const next = JSON.stringify(data.members);
+      const next = JSON.stringify([data.members, data.cityOverview]);
       if (signature === next && !message) return;
       signature = next;
-      members = data.members.sort((a, b) => collator.compare(a.city.name, b.city.name) || collator.compare(nickname(a), nickname(b)));
+      members = data.members.sort((a, b) => collator.compare(a.city.name, b.city.name) || compareByNickname(a, b));
       loading = false;
       message = "";
       redraw();
+      renderCityOverview(data.cityOverview);
     } catch (error) {
       if (signal.aborted) return;
       if (error.status === 401) {
@@ -168,6 +239,8 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       signature = null;
       loading = false;
       message = "地图加载失败，稍后自动重试。";
+      overview.replaceChildren();
+      overview.hidden = true;
       redraw();
     } finally {
       fetching = false;
@@ -184,7 +257,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   }
 }
 
-function cluster(members, point, width, height) {
+function cluster(members, point, width, height, pinHeight, nameWidth) {
   const cities = new Map();
   for (const member of members) {
     const { id } = member.city;
@@ -197,24 +270,25 @@ function cluster(members, point, width, height) {
   }
   const groups = [];
   for (const city of [...cities.values()].sort((a, b) => b.members.length - a.members.length)) {
-    const near = groups.find((group) => Math.abs(group.x - city.x) * width < (pinWidth(group) + pinWidth(city)) / 2 + 5
-      && Math.abs(group.y - city.y) * height < 34);
+    const near = groups.find((group) => Math.abs(group.x - city.x) * width < (pinWidth(group, nameWidth) + pinWidth(city, nameWidth)) / 2 + 5
+      && Math.abs(group.y - city.y) * height < pinHeight + 2);
     if (near) near.members.push(...city.members);
     else groups.push(city);
   }
   return groups;
-
-  function pinWidth(group) {
-    const nameLength = Array.from(group.members[0].nickname || "").length;
-    const nameWidth = nameLength ? Math.min(75, nameLength * 12) + 9 : 0;
-    return 33 + nameWidth + (group.members.length > 1 ? 24 : 0);
-  }
 }
 
-function memberRow(member) {
+function pinWidth(group, maxNameWidth) {
+  const nameLength = Array.from(group.members[0].nickname || "").length;
+  const nameWidth = nameLength ? Math.min(maxNameWidth, nameLength * 12) + 9 : 0;
+  return 33 + nameWidth + (group.members.length > 1 ? 24 : 0);
+}
+
+function memberRow(member, detail = el("span", "row-city", member.city.name)) {
   const row = el("button", "roster-row");
   row.type = "button";
-  row.append(avatar(member, "tiny-avatar"), el("span", "row-name", nickname(member)), el("span", "row-city", member.city.name));
+  row.append(avatar(member, "tiny-avatar"), el("span", "row-name", nickname(member)), detail);
+  if (member.status === "hidden") row.append(el("span", "hidden-member-label", "隐身"));
   row.insertAdjacentHTML("beforeend", icon("chevron"));
   return row;
 }
@@ -267,7 +341,8 @@ function createPopover(fields, signal) {
     const top = el("div", "member-heading");
     if (member) {
       const identity = el("div");
-      identity.append(el("h3", "", nickname(member)), el("p", "", cityLabel(member.city)));
+      identity.append(el("h3", "", nickname(member)));
+      if (member.city) identity.append(el("p", "", cityLabel(member.city)));
       top.append(avatar(member), identity);
     } else {
       top.append(el("h3", "", "附近的 " + open.members.length + " 位成员"));
@@ -288,6 +363,15 @@ function createPopover(fields, signal) {
     content.append(top);
     if (member) {
       if (member.status) content.append(statusPill(member.status));
+      if (member.visit?.periods?.length) {
+        const visit = el("section", "member-visit");
+        const periods = el("ul");
+        for (const { start, end } of member.visit.periods) {
+          periods.append(el("li", "", dateRange(start, end)));
+        }
+        visit.append(el("h4", "", member.visit.city.name + "来访时段"), periods);
+        content.append(visit);
+      }
       const details = el("dl", "member-details");
       const values = [["老家", cityLabel(member.home)], ["常驻地", cityLabel(member.residence)],
         ...fields.filter(({ key }) => key !== "nickname").map(({ label, key }) => [label, member[key]])];
@@ -316,18 +400,23 @@ function createPopover(fields, signal) {
     if (!open) return;
     const anchor = open.anchor;
     const rect = anchor.getBoundingClientRect();
-    const viewport = document.documentElement;
+    const viewport = window.visualViewport;
+    const viewportLeft = viewport?.offsetLeft ?? 0;
+    const viewportTop = viewport?.offsetTop ?? 0;
+    const viewportWidth = viewport?.width ?? document.documentElement.clientWidth;
+    const viewportBottom = viewportTop + (viewport?.height ?? document.documentElement.clientHeight);
     const clip = anchor.closest(".roster-list, .map-stage")?.getBoundingClientRect();
-    if (!anchor.isConnected || rect.bottom <= Math.max(0, clip?.top ?? 0)
-        || rect.top >= Math.min(viewport.clientHeight, clip?.bottom ?? viewport.clientHeight)) {
+    if (!anchor.isConnected || rect.bottom <= Math.max(viewportTop, clip?.top ?? viewportTop)
+        || rect.top >= Math.min(viewportBottom, clip?.bottom ?? viewportBottom)) {
       close();
       return;
     }
     const gap = 8;
     const margin = 10;
     const maxHeight = 224;
-    const above = rect.top - margin - gap;
-    const below = viewport.clientHeight - rect.bottom - margin - gap;
+    const above = rect.top - viewportTop - margin - gap;
+    const below = viewportBottom - rect.bottom - margin - gap;
+    card.style.maxWidth = viewportWidth - 2 * margin + "px";
     const desired = Math.min(maxHeight, content.scrollHeight + 2);
     const opensAbove = above >= desired || above >= below;
     const room = opensAbove ? above : below;
@@ -341,7 +430,7 @@ function createPopover(fields, signal) {
     const face = $(".avatar", anchor)?.getBoundingClientRect() ?? rect;
     const center = face.left + face.width / 2;
     const width = card.offsetWidth;
-    const left = Math.max(margin, Math.min(viewport.clientWidth - width - margin, center - width / 2));
+    const left = Math.max(viewportLeft + margin, Math.min(viewportLeft + viewportWidth - width - margin, center - width / 2));
     const top = opensAbove ? rect.top - gap - card.offsetHeight : rect.bottom + gap;
     card.style.setProperty("--card-arrow", Math.max(10, Math.min(width - 10, center - left)) + "px");
     card.style.left = left + window.scrollX + "px";
@@ -356,7 +445,9 @@ function createPopover(fields, signal) {
         if (event.pointerType === "mouse") show(anchor, members, false);
       });
       anchor.addEventListener("pointerleave", scheduleClose);
-      anchor.addEventListener("focus", () => { if (!returningFocus) show(anchor, members, false); });
+      anchor.addEventListener("focus", () => {
+        if (!returningFocus && anchor.matches(":focus-visible")) show(anchor, members, false);
+      });
       anchor.addEventListener("blur", scheduleClose);
     }
     anchor.addEventListener("click", () => {
@@ -378,5 +469,7 @@ function createPopover(fields, signal) {
     if (!(event.target instanceof Element && card.contains(event.target))) position();
   }, { signal, passive: true, capture: true });
   window.addEventListener("resize", position, { signal });
+  window.visualViewport?.addEventListener("resize", position, { signal });
+  window.visualViewport?.addEventListener("scroll", position, { signal });
   return { bind, close };
 }

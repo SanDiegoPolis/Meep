@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { avatarBase64Limit, decodeAvatar } from "./avatar.js";
-import { activeOverride, calendar, mapCity } from "./location.js";
+import { activeOverride, calendar, mapCity, nextTripPeriod } from "./location.js";
 import { fields, HttpError, maxScheduleRules, personalVisibility, publicFields, selectedClubRole, validateProfile, validateSettings, validateTripPlan } from "./profile.js";
 import { digest, nonce, validNonce } from "./tokens.js";
 import { demoLogins, previewAuthorization } from "./demo.js";
@@ -9,7 +9,7 @@ import { createVerification } from "./verification.js";
 
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
-  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest, clock = Date.now,
+  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest, clock = Date.now, latestRelease,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -137,6 +137,11 @@ export function createRequestHandler({
       if (!path.startsWith("/api/")) throw new HttpError(404, "页面不存在。");
       if (!context) throw new HttpError(401, "请先登录。");
 
+      if (method === "POST" && path === "/api/releases/announcement") {
+        const release = await latestRelease?.();
+        const claimed = release && await store.claimReleaseAnnouncement(context.session.token_hash, release.tag, clock());
+        return json(res, { release: claimed ? release : null });
+      }
       if (method === "POST" && path === "/api/logout") {
         await store.signOut(token);
         res.setHeader("Set-Cookie", cookie(sessionCookie, "", 0));
@@ -170,7 +175,7 @@ export function createRequestHandler({
       if (method === "GET" && avatar) {
         const owner = await store.uploadedAvatar(avatar[1], avatar[2]);
         if (!owner || (account.id !== owner.id && (
-          owner.profile.status === "hidden" || !personalVisibility(owner.profile).avatar
+          (!admin && owner.profile.status === "hidden") || !personalVisibility(owner.profile).avatar
           || !displayedCity(owner, day, now)
         ))) throw new HttpError(404, "头像不存在。");
         res.writeHead(200, { "Content-Type": "image/jpeg", "Cross-Origin-Resource-Policy": "same-origin" });
@@ -178,15 +183,30 @@ export function createRequestHandler({
       }
       if (method === "GET" && path === "/api/map") {
         const settings = await store.settings();
-        const members = (await store.visibleAccounts()).flatMap((user) => {
+        const ownCity = displayedCity(account, day, now);
+        const cityOverview = ownCity ? { city: ownCity, sameCityIds: [], visitors: [] } : null;
+        const members = [];
+        for (const user of await store.visibleAccounts(Boolean(admin))) {
           const city = displayedCity(user, day, now);
-          if (!city) return [];
-          return [{
-            id: user.id, city,
-            ...publicFields(user.profile, settings, cities, user.display_avatar),
-          }];
-        });
-        return json(res, { members });
+          const otherMember = cityOverview && user.id !== account.id && user.profile.status !== "hidden";
+          const sameCity = otherMember && city?.id === ownCity.id;
+          const visitPeriods = otherMember && !sameCity
+            ? user.profile.rules
+              .filter((rule) => rule.kind === "trip" && rule.city === ownCity.id)
+              .map((rule) => nextTripPeriod(rule, day)).filter(Boolean)
+            : [];
+          if (!city && !visitPeriods.length) continue;
+
+          const visible = publicFields(user.profile, settings, cities, user.display_avatar);
+          if (city) members.push({ id: user.id, city, ...visible });
+          if (sameCity) cityOverview.sameCityIds.push(user.id);
+          if (visitPeriods.length) {
+            const { nickname, status } = visible;
+            visitPeriods.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+            cityOverview.visitors.push({ id: user.id, nickname, status, visitPeriods });
+          }
+        }
+        return json(res, { members, cityOverview });
       }
       if (method === "GET" && path === "/api/cities") {
         const query = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
@@ -282,7 +302,7 @@ export function createRequestHandler({
     return {
       revision: tripRevision(trips),
       canAdd: account.profile.rules.length < maxScheduleRules,
-      trips: trips.map(({ city, start, end }) => ({ city: cities.get(city), start, end })),
+      trips: trips.map(({ city, start, end, annual }) => ({ city: cities.get(city), start, end, annual })),
     };
   }
 

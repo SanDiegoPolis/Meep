@@ -3,6 +3,7 @@ import { once } from "node:events";
 import test from "node:test";
 import { createApp } from "../server/app.js";
 import { loadCities } from "../server/cities.js";
+import { initialProfile } from "../server/profile.js";
 import { openStore } from "../server/store.js";
 
 test("Trip plans move the map pin while saving trips and profile settings independently", async (t) => {
@@ -77,4 +78,80 @@ test("Trip plans move the map pin while saving trips and profile settings indepe
   assert.equal(deleted.status, 200);
   assert.equal(deleted.value.trips.length, 1);
   assert.equal(await currentCity(), beijing);
+
+  const recurring = await api("trips", { method: "POST", data: {
+    revision: deleted.value.revision,
+    plan: { city: nanjing, annual: true, start: "12-30", end: "01-03" },
+  } });
+  assert.equal(recurring.status, 200);
+  assert.deepEqual(recurring.value.trips[1], {
+    city: cities.get(nanjing), annual: true, start: "12-30", end: "01-03",
+  });
+  assert.equal((await api("profile", { token: second, method: "PUT",
+    data: { status: "available", residence: nanjing, baseRules: [] },
+  })).status, 200);
+  const visitor = (await api("map", { token: second })).value.cityOverview.visitors[0];
+  assert.deepEqual(visitor.visitPeriods, [
+    { start: "2026-12-01", end: "2026-12-02" },
+    { start: "2026-12-30", end: "2027-01-03" },
+  ]);
+});
+
+test("The map exposes only the upcoming visit dates for the viewer's city", async (t) => {
+  const day = "2026-11-29";
+  const now = Date.parse(day + "T04:00:00Z");
+  const cities = loadCities();
+  const nanjing = cities.search("南京")[0].id;
+  const shanghai = cities.search("上海")[0].id;
+  const store = openStore(":memory:", cities.get);
+  const plan = (start, city = nanjing, end = start) => ({ kind: "trip", annual: false, city, start, end });
+  function seed(name, city, rules = [], status = "available", visibility) {
+    const defaultProfile = initialProfile(name);
+    store.seedDemo(name, { ...defaultProfile, status, rules, visibility: { ...defaultProfile.visibility, ...visibility } }, city);
+  }
+  seed("本人", nanjing);
+  seed("同城", nanjing, [plan("2026-12-04")]);
+  seed("来访", shanghai, [plan("2026-12-04", nanjing, "2026-12-06"), plan("2026-11-28"),
+    plan("2026-12-08", shanghai), plan("2026-12-01")]);
+  seed("无定位来访", null, [plan("2026-12-04")], "available", { nickname: false });
+  seed("已结束", shanghai, [plan("2026-11-28")]);
+  seed("去别的城市", shanghai, [plan("2026-12-04", shanghai)]);
+  seed("隐身", shanghai, [plan("2026-12-04")], "hidden");
+  seed("无定位", null);
+
+  const signIn = (subject) => store.signIn({ provider: "demo", subject, avatar: null }, null, now, day);
+  const server = createApp({
+    store, cities, origin: "http://127.0.0.1:4173", providers: {}, admins: new Set(),
+    timeZone: "Asia/Shanghai", clock: () => now, geo: {},
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+  });
+
+  async function mapFor(subject) {
+    const response = await fetch("http://127.0.0.1:" + server.address().port + "/api/map", {
+      headers: { Cookie: "mianji_session=" + signIn(subject) },
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  const { cityOverview, members } = await mapFor("本人");
+  assert.equal(cityOverview.city.id, nanjing);
+  assert.deepEqual(cityOverview.sameCityIds, [members.find(member => member.nickname === "同城").id]);
+  const visitors = cityOverview.visitors;
+  assert.equal(visitors.length, 2);
+  assert.deepEqual(visitors.find(visitor => visitor.nickname), {
+    id: members.find(member => member.nickname === "来访").id, nickname: "来访", status: "available",
+    visitPeriods: [{ start: "2026-12-01", end: "2026-12-01" }, { start: "2026-12-04", end: "2026-12-06" }],
+  });
+  const unplaced = visitors.find(visitor => !visitor.nickname);
+  assert.deepEqual(unplaced, { id: unplaced.id, status: "available",
+    visitPeriods: [{ start: "2026-12-04", end: "2026-12-04" }] });
+  assert(!members.some(member => member.id === unplaced.id || member.nickname === "隐身"));
+  assert(members.every(member => !Object.hasOwn(member, "visitPeriods")));
+  assert.equal((await mapFor("无定位")).cityOverview, null);
 });

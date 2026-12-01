@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { digest, nonce, validNonce } from "./tokens.js";
 import { DatabaseSync } from "node:sqlite";
-import { activeOverride, scheduledCity } from "./location.js";
+import { accountCities, activeOverride, canonicalCityId, scheduledCity } from "./location.js";
 import { defaultSettings, HttpError, initialProfile } from "./profile.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -65,6 +65,11 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
       prompt_until INTEGER
     );
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS release_announcements (
+      user_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      release_tag TEXT NOT NULL,
+      PRIMARY KEY (user_id, release_tag)
+    );
     CREATE TABLE IF NOT EXISTS oauth_states (
       state_hash TEXT PRIMARY KEY,
       browser_hash TEXT NOT NULL,
@@ -94,7 +99,7 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
   }
 
   function account(row) {
-    return row ? { ...row, profile: JSON.parse(row.profile) } : null;
+    return row ? accountCities({ ...row, profile: JSON.parse(row.profile) }, cityAvailable) : null;
   }
 
   transaction(() => {
@@ -110,6 +115,11 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     FROM accounts LEFT JOIN profile_avatars ON profile_avatars.user_id = accounts.id
   `;
   const accountById = db.prepare(accountsWithAvatars + " WHERE accounts.id = ?");
+  const claimRelease = db.prepare(`
+    INSERT INTO release_announcements (user_id, release_tag)
+    SELECT user_id, ? FROM sessions WHERE token_hash = ? AND expires_at > ?
+    ON CONFLICT (user_id, release_tag) DO NOTHING
+  `);
   const setAvatar = db.prepare(`
     INSERT INTO profile_avatars (user_id, revision, image, qq_url) VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET revision = excluded.revision, image = excluded.image, qq_url = excluded.qq_url
@@ -130,9 +140,11 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
   function prompt(context, day, now) {
     const { account: user, session } = context;
     if (session.token_hash !== user.last_login_session || session.prompt_until <= now) return null;
-    if (!cityAvailable(session.observed_city)
-      || scheduledCity(user.profile, day, cityAvailable) !== session.expected_city) return null;
-    return { observed: session.observed_city, expected: session.expected_city };
+    const observed = canonicalCityId(session.observed_city, cityAvailable);
+    const expected = canonicalCityId(session.expected_city, cityAvailable);
+    if (observed === expected || !cityAvailable(observed)
+      || scheduledCity(user.profile, day, cityAvailable) !== expected) return null;
+    return { observed, expected };
   }
 
   const insertAccount = db.prepare(`
@@ -177,7 +189,7 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
   }
 
   function recordSignIn(user, avatar, observation, now, day, previousToken) {
-    const observedCity = cityAvailable(observation) ? observation : null;
+    const observedCity = cityAvailable(observation) ? canonicalCityId(observation, cityAvailable) : null;
     const token = nonce();
     const tokenHash = digest(token);
     const expected = scheduledCity(user.profile, day, cityAvailable);
@@ -250,6 +262,9 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
 
   return {
     settings,
+    claimReleaseAnnouncement(sessionHash, tag, now) {
+      return claimRelease.run(tag, sessionHash, now).changes === 1;
+    },
     signIn,
     registerUsername,
     signInVerified,
@@ -315,8 +330,8 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     signOut(token) {
       if (validNonce(token)) db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(digest(token));
     },
-    visibleAccounts() {
-      return db.prepare(accountsWithAvatars + " WHERE json_extract(profile, '$.status') != 'hidden'")
+    visibleAccounts(includeHidden = false) {
+      return db.prepare(accountsWithAvatars + (includeHidden ? "" : " WHERE json_extract(profile, '$.status') != 'hidden'"))
         .all().map(account);
     },
     uploadedAvatar(id, revision) {

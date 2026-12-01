@@ -2,10 +2,12 @@ import { Buffer } from "node:buffer";
 import { gunzipSync } from "node:zlib";
 import { createCityCatalog } from "../server/city-catalog.js";
 import { createRequestHandler } from "../server/request-handler.js";
+import { createReleaseFeed } from "../server/releases.js";
 import { openHostedStore } from "./store.js";
 import { assets, compressedCities, timeZones } from "./generated-assets.js";
 
 let catalog;
+const latestRelease = createReleaseFeed();
 
 function requestAdapter(request, url) {
   const headers = Object.fromEntries(request.headers);
@@ -65,7 +67,7 @@ export default {
     const store = openHostedStore(env.DB, catalog.get);
     const admins = new Set((env.ADMIN_ACCOUNTS ?? "").split(",").map((part) => part.trim()).filter(Boolean));
     const handle = createRequestHandler({
-      store, cities: catalog, providers: {}, geo, origin: url.origin,
+      store, cities: catalog, providers: {}, geo, origin: url.origin, latestRelease,
       timeZone: "Asia/Shanghai", admins, delivery: {}, assets,
     });
     await handle(requestAdapter(request, url), reply);

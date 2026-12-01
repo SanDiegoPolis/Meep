@@ -8,6 +8,13 @@
       "when": 1795920000000,
       "tag": "0000_meep",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795920300000,
+      "tag": "0001_release_announcements",
+      "breakpoints": true
     }
   ]
 }
