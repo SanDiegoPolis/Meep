@@ -13,6 +13,8 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      release-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,10 +23,43 @@ jobs:
         with:
           node-version: '24'
       - run: npm test
-      - run: bash -n deploy/release.sh
+      - name: Check deployment scripts
+        run: |
+          bash -n deploy/release.sh
+          bash -n deploy/smoke.sh
+      - name: Package tested commit
+        run: git archive --format=tar.gz --output="$RUNNER_TEMP/meep.tar.gz" "$GITHUB_SHA" -- public server package.json
+      - name: Upload release package
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meep-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/meep.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  deploy-smoke:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.test.outputs.release-artifact-id }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Deploy over SSH and verify Meep
+        run: bash deploy/smoke.sh "$RUNNER_TEMP/meep.tar.gz"
 
   deploy:
-    needs: test
+    needs: [test, deploy-smoke]
     if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -36,6 +71,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.test.outputs.release-artifact-id }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
       - name: Deploy tested commit over SSH
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
@@ -60,8 +100,7 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
 
-          git archive --format=tar.gz "$GITHUB_SHA" -- public server package.json |
-            ssh -T -p "$DEPLOY_PORT" -l meep -i "$ssh_dir/key" \
-              -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-              -o ConnectTimeout=15 -o UserKnownHostsFile="$ssh_dir/known_hosts" \
-              -- "$DEPLOY_HOST"
+          ssh -T -p "$DEPLOY_PORT" -l meep -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -- "$DEPLOY_HOST" < "$RUNNER_TEMP/meep.tar.gz"
