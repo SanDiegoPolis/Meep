@@ -1,4 +1,5 @@
 import { $, api, avatar, button, cityLabel, el, icon, notify } from "./ui.js";
+import { chooseMergedAccount } from "./account-merge.js";
 import { mountMap } from "./map.js";
 import { renderAdmin, renderProfile } from "./forms.js";
 import { renderTrips } from "./trips.js";
@@ -23,7 +24,7 @@ async function boot() {
   try {
     session = await readSession();
     await renderPage();
-    showAuthResult();
+    await showAuthResult();
     showStartupNotices();
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
@@ -197,12 +198,26 @@ function readSession() {
   return api("/api/session?zone=" + encodeURIComponent(zone));
 }
 
-function showAuthResult() {
+async function showAuthResult() {
   const query = new URLSearchParams(location.search);
   const sync = query.get("qqAvatar");
   const binding = query.get("binding");
   const code = binding || sync || query.get("login");
   if (!code) return;
+  if (binding === "merge") {
+    try {
+      const preview = await api("/api/bindings/merge");
+      if (await chooseMergedAccount(preview)) {
+        session = await readSession();
+        await renderPage();
+        notify("账号已合并");
+      }
+    } catch (error) {
+      notify(error.message, true);
+    }
+    history.replaceState(null, "", location.pathname + location.hash);
+    return;
+  }
   const messages = binding ? {
     ok: "账号已绑定",
     expired: "本次绑定已失效，请重新发起。",

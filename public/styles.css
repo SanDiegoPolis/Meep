@@ -323,6 +323,15 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--green); }
 .day-input { width: 88px; }
 .location-dialog { padding: 22px; border: 1px solid #d1ded3; border-radius: 16px; width: min(425px, calc(100% - 26px)); color: var(--ink); box-shadow: 0 16px 50px #101e2660; }
 .location-dialog::backdrop { background: #11282c8a; }
+.account-merge-dialog { width: min(620px, calc(100% - 26px)); margin: auto; }
+.merge-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; border: 0; margin: 14px 0; padding: 0; min-width: 0; }
+.merge-option { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; min-width: 0; }
+.merge-option:has(input:checked) { border-color: var(--green); }
+.merge-choice { display: flex; gap: 6px; align-items: center; padding: 10px; cursor: pointer; background: #eef4ed; }
+.merge-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; margin: 0; padding: 10px; font-size: 13px; }
+.merge-details dt { color: var(--muted); }
+.merge-details dd { margin: 0; overflow-wrap: anywhere; }
+.account-merge-dialog .merge-error { color: #98372e; }
 .trip-delete-dialog { margin: auto; }
 .trip-delete-confirm { background: #9b3d35; color: white; }
 .trip-delete-confirm:hover { background: #7d2f29; }

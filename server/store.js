@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { digest, nonce, validNonce } from "./tokens.js";
 import { DatabaseSync } from "node:sqlite";
 import { accountCities, activeOverride, canonicalCityId, scheduledCity } from "./location.js";
-import { defaultSettings, HttpError, initialProfile } from "./profile.js";
+import { defaultSettings, HttpError, initialProfile, maxScheduleRules } from "./profile.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PROMPT_MS = 10 * 60 * 1000;
@@ -65,6 +65,11 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
       prompt_until INTEGER
     );
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS oauth_account_merges (
+      session_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+      source_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS release_announcements (
       user_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
       release_tag TEXT NOT NULL,
@@ -188,6 +193,48 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     return account(linked ? accountById.get(linked.user_id) : accountByIdentity.get(provider, subject));
   }
 
+  function canMergeOAuth(current, source, provider, admins) {
+    return source.provider === provider
+      && !admins.has(source.provider + ":" + source.subject)
+      && !oauthSubject(current, provider)
+      && !contacts.get(source.id, source.id)
+      && !linkedSubject.get(source.id, provider === "mua" ? "qq" : "mua")
+      && !db.prepare("SELECT 1 FROM password_credentials WHERE user_id = ?").get(source.id);
+  }
+
+  const clearOAuthMerge = db.prepare("DELETE FROM oauth_account_merges WHERE session_hash = ?");
+
+  function pendingOAuthMerge(sessionHash, now, admins) {
+    const row = db.prepare(`
+      SELECT s.user_id, m.source_id FROM oauth_account_merges m
+      JOIN sessions s ON s.token_hash = m.session_hash
+      WHERE m.session_hash = ? AND m.expires_at > ? AND s.expires_at > ?
+    `).get(sessionHash, now, now);
+    if (!row) throw new HttpError(409, "本次合并已处理或过期，请重新发起绑定。");
+
+    const current = account(accountById.get(row.user_id));
+    const source = account(accountById.get(row.source_id));
+    if (!canMergeOAuth(current, source, source.provider, admins)) throw bindingConflict();
+
+    const revision = digest(JSON.stringify([current, source].map((user) => [
+      user.id, user.profile, user.display_avatar, user.last_login_city, user.override_city, user.override_until,
+    ])));
+    return { current, source, revision };
+  }
+
+  function combinedRules(primary, secondary) {
+    const tripKey = ({ city, annual, start, end }) => JSON.stringify([city, annual, start, end]);
+    const seen = new Set(primary.filter((rule) => rule.kind === "trip").map(tripKey));
+    const additional = secondary.filter((rule) => {
+      if (rule.kind !== "trip") return false;
+      const key = tripKey(rule);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return [...additional, ...primary];
+  }
+
   function recordSignIn(user, avatar, observation, now, day, previousToken) {
     const observedCity = cityAvailable(observation) ? canonicalCityId(observation, cityAvailable) : null;
     const token = nonce();
@@ -281,16 +328,67 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
         return bindings(user);
       });
     },
-    bindOAuth(user, { provider, subject }) {
-      transaction(() => {
+    bindOAuth(user, { provider, subject }, { sessionHash, now, admins } = {}) {
+      return transaction(() => {
         const owner = accountForIdentity(provider, subject);
-        if (owner?.id === user.id) return;
+        if (owner?.id === user.id) return "ok";
+        if (owner && sessionHash && canMergeOAuth(user, owner, provider, admins)) {
+          db.prepare("DELETE FROM oauth_account_merges WHERE expires_at <= ?").run(now);
+          db.prepare(`
+            INSERT INTO oauth_account_merges (session_hash, source_id, expires_at) VALUES (?, ?, ?)
+            ON CONFLICT(session_hash) DO UPDATE SET source_id = excluded.source_id, expires_at = excluded.expires_at
+          `).run(sessionHash, owner.id, now + PROMPT_MS);
+          return "merge";
+        }
         if (owner || oauthSubject(user, provider)) throw bindingConflict();
         db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(provider, subject, user.id);
+        return "ok";
       });
     },
-    hasPasswordAccounts() {
-      return Boolean(db.prepare("SELECT 1 FROM password_credentials LIMIT 1").get());
+    pendingOAuthMerge,
+    cancelOAuthMerge(sessionHash) {
+      clearOAuthMerge.run(sessionHash);
+    },
+    mergeOAuthAccount(sessionHash, choice, revision, now, admins) {
+      return transaction(() => {
+        const plan = pendingOAuthMerge(sessionHash, now, admins);
+        if (plan.revision !== revision) throw new HttpError(409, "资料已更新，请重新打开合并预览。");
+        const { current, source } = plan;
+        const useSource = choice === "source";
+        const primary = useSource ? source : current;
+        const secondary = useSource ? current : source;
+        const rules = combinedRules(primary.profile.rules, secondary.profile.rules);
+        if (rules.length > maxScheduleRules) {
+          throw new HttpError(409, "合并后的地点时段超过 " + maxScheduleRules + " 条，请先删减外出计划。");
+        }
+
+        db.prepare(`
+          UPDATE accounts SET profile = ?, avatar = ?, last_login_city = ?, override_city = ?, override_until = ?
+          WHERE id = ?
+        `).run(JSON.stringify({ ...primary.profile, rules }), primary.avatar,
+          primary.last_login_city ?? secondary.last_login_city, primary.override_city, primary.override_until, current.id);
+        if (useSource) {
+          db.prepare("DELETE FROM profile_avatars WHERE user_id = ?").run(current.id);
+          db.prepare("UPDATE profile_avatars SET user_id = ?, revision = ? WHERE user_id = ?")
+            .run(current.id, randomUUID(), source.id);
+        }
+        db.prepare(`
+          INSERT OR IGNORE INTO release_announcements (user_id, release_tag)
+          SELECT ?, release_tag FROM release_announcements WHERE user_id = ?
+        `).run(current.id, source.id);
+        db.prepare("DELETE FROM accounts WHERE id = ?").run(source.id);
+        db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(source.provider, source.subject, current.id);
+        db.prepare("UPDATE sessions SET observed_city = NULL, expected_city = NULL, prompt_until = NULL WHERE user_id = ?")
+          .run(current.id);
+      });
+    },
+    passwordLoginChannels() {
+      const { email, phone } = db.prepare(`
+        SELECT
+          EXISTS (SELECT 1 FROM password_identifiers WHERE instr(identifier, '@') > 0) AS email,
+          EXISTS (SELECT 1 FROM password_identifiers WHERE substr(identifier, 1, 1) = '+' AND instr(identifier, '@') = 0) AS phone
+      `).get();
+      return { email: Boolean(email), phone: Boolean(phone) };
     },
     passwordCredential: (identifier) => passwordCredential.get(identifier),
     createPasswordAccount(identifiers, hash) {

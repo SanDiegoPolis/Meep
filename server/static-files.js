@@ -1,6 +1,7 @@
 export const staticFiles = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/account-merge.js": ["account-merge.js", "text/javascript; charset=utf-8"],
   "/ui.js": ["ui.js", "text/javascript; charset=utf-8"],
   "/map.js": ["map.js", "text/javascript; charset=utf-8"],
   "/login.js": ["login.js", "text/javascript; charset=utf-8"],
