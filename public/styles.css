@@ -103,18 +103,19 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -.045em; line-height: 
 .map-mask { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; background: #0b222750; padding: 38px 12px 12px; pointer-events: none; }
 .map-mask.empty { background: transparent; }
 .map-login-stage { position: relative; isolation: isolate; background: var(--dark); }
-.map-login-stage .map-stage { position: absolute; inset: 0; height: 100%; min-height: 0; aspect-ratio: auto; }
 .map-login-layer {
-  position: relative;
+  position: absolute;
+  inset: 0;
   z-index: 5;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  min-height: clamp(360px, 36vw, 480px);
-  padding: 42px 12px 16px;
+  padding: clamp(8px, 1.2vw, 16px) 12px;
   background: #0b222750;
   pointer-events: none;
 }
 .login-card { max-width: 430px; text-align: center; background: #f9fcf7; border: 1px solid #dce9dc; padding: 22px 24px; border-radius: 14px; box-shadow: 0 13px 35px #0b232980; pointer-events: auto; cursor: auto; user-select: text; }
+.map-login-layer .login-card { max-height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scroll-padding-block: 12px; }
 .login-card p { font-size: 13px; color: var(--muted); margin: 4px 0 12px; }
 .login-card h2 { font-size: 20px; }
 .login-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
