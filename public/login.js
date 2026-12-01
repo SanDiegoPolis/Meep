@@ -2,24 +2,17 @@ import { $, api, button, el } from "./ui.js";
 
 export function mountLogin(actions, session, onLogin) {
   if (session.usernameLoginOrigin) {
-    let closeAlternate;
-    const showUsername = mountUsernameLogin(actions, session.usernameLoginOrigin, onLogin, () => closeAlternate?.());
-    const other = el("section", "alternate-login");
-    const title = el("h3", "", session.legacyLogin ? "其他登录方式" : "其他登录方式正在开发中");
-    title.id = "alternate-login-title";
-    other.setAttribute("aria-labelledby", title.id);
-    const methods = el("div", "login-methods provider-methods");
-    other.append(title, methods);
-    actions.parentElement.append(other);
-    if (session.legacyLogin) {
-      closeAlternate = mountLegacyLogin(methods, session, onLogin, (open) => showUsername?.(!open));
-    } else {
-      for (const label of ["QQ 登录", "MUA 登录", "邮箱登录", "手机号登录"]) {
-        const method = button(label, "button secondary small");
-        method.disabled = true;
-        methods.append(method);
-      }
+    mountUsernameLogin(actions, session.usernameLoginOrigin, onLogin);
+    if (!session.legacyLogin) {
+      mountPausedLogin(actions.parentElement);
+      return;
     }
+
+    const other = el("details", "legacy-login");
+    const methods = el("div", "login-actions login-methods");
+    other.append(el("summary", "", "其他登录方式"), methods);
+    actions.parentElement.append(other);
+    mountLegacyLogin(methods, session, onLogin);
   } else if (session.legacyLogin) {
     mountLegacyLogin(actions, session, onLogin);
   } else {
@@ -27,7 +20,22 @@ export function mountLogin(actions, session, onLogin) {
   }
 }
 
-function mountUsernameLogin(actions, origin, onLogin, onTabSelected) {
+function mountPausedLogin(container) {
+  const section = el("section", "paused-login");
+  const title = el("p", "", "其他登录方式正在开发中");
+  title.id = "paused-login-title";
+  section.setAttribute("aria-labelledby", title.id);
+  const methods = el("div", "paused-login-methods");
+  for (const label of ["QQ 登录", "MUA 登录", "邮箱登录", "手机号登录"]) {
+    const method = button(label, "button secondary small");
+    method.disabled = true;
+    methods.append(method);
+  }
+  section.append(title, methods);
+  container.append(section);
+}
+
+function mountUsernameLogin(actions, origin, onLogin) {
   if (origin !== location.origin) {
     const link = el("a", "button primary", "登录或注册");
     link.href = origin + "/";
@@ -35,11 +43,11 @@ function mountUsernameLogin(actions, origin, onLogin, onTabSelected) {
     return;
   }
 
-  const login = button("登录", "button secondary small");
-  const register = button("注册", "button secondary small");
+  const login = button("登录");
+  const register = button("注册");
   actions.append(login, register);
 
-  const panel = el("div", "login-panel username-login-panel");
+  const panel = el("div", "login-panel");
   const form = el("form", "login-form");
   form.method = "post";
   form.innerHTML = `
@@ -77,7 +85,9 @@ function mountUsernameLogin(actions, origin, onLogin, onTabSelected) {
 
   function setMode(createAccount, focus = true) {
     signingUp = createAccount;
-    show(true);
+    form.classList.toggle("signup-form", signingUp);
+    login.setAttribute("aria-pressed", String(!signingUp));
+    register.setAttribute("aria-pressed", String(signingUp));
     form.action = signingUp ? "/api/register/password" : "/api/login/password";
     password.autocomplete = signingUp ? "new-password" : "current-password";
     password.minLength = signingUp ? 8 : 0;
@@ -93,8 +103,8 @@ function mountUsernameLogin(actions, origin, onLogin, onTabSelected) {
 
   password.addEventListener("input", updateStrength);
   password.addEventListener("change", updateStrength);
-  login.addEventListener("click", () => selectTab(false));
-  register.addEventListener("click", () => selectTab(true));
+  login.addEventListener("click", () => { if (signingUp) setMode(false); });
+  register.addEventListener("click", () => { if (!signingUp) setMode(true); });
   setMode(false, false);
 
   form.addEventListener("submit", async (event) => {
@@ -115,21 +125,6 @@ function mountUsernameLogin(actions, origin, onLogin, onTabSelected) {
       submit.disabled = login.disabled = register.disabled = false;
     }
   });
-
-  return show;
-
-  function show(visible) {
-    panel.hidden = !visible;
-    login.setAttribute("aria-pressed", String(visible && !signingUp));
-    register.setAttribute("aria-pressed", String(visible && signingUp));
-  }
-
-  function selectTab(createAccount) {
-    const wasHidden = panel.hidden;
-    onTabSelected();
-    if (signingUp !== createAccount) setMode(createAccount);
-    else if (wasHidden) username.focus({ preventScroll: true });
-  }
 }
 
 function passwordStrength(password) {
@@ -145,9 +140,8 @@ function passwordStrength(password) {
   return (length >= 16 && distinct >= 10) || (length >= 12 && distinct >= 8 && types >= 3) ? 3 : 2;
 }
 
-function mountLegacyLogin(actions, session, onLogin, onPanelChanged) {
+function mountLegacyLogin(actions, session, onLogin) {
   const { codeLogin, passwordLogin, passwordLoginOrigin, providers } = session;
-  actions.classList.add("provider-methods");
   const panels = new Map();
   let unavailable = false;
 
@@ -155,12 +149,12 @@ function mountLegacyLogin(actions, session, onLogin, onPanelChanged) {
     const passwordOrigin = passwordLogin[channel] ? passwordLoginOrigin : null;
     const origin = codeLogin[channel] ? codeLogin.origin : passwordOrigin;
     if (origin && origin !== location.origin) {
-      const link = el("a", "button secondary small", label + "登录");
+      const link = el("a", "button secondary", label + "登录");
       link.href = origin + "/";
       actions.append(link);
       continue;
     }
-    const control = button(label + "登录", "button secondary small");
+    const control = button(label + "登录");
     control.disabled = !origin;
     unavailable ||= !origin;
     actions.append(control);
@@ -191,14 +185,17 @@ function mountLegacyLogin(actions, session, onLogin, onPanelChanged) {
     control.setAttribute("aria-controls", panel.id);
     control.setAttribute("aria-expanded", "false");
     control.addEventListener("click", () => {
-      const selected = panel.hidden ? panel : null;
-      showPanel(selected);
-      if (selected) $("form:not([hidden]) input", selected).focus({ preventScroll: true });
+      const open = panel.hidden;
+      for (const [otherControl, otherPanel] of panels) {
+        otherPanel.hidden = !open || otherPanel !== panel;
+        otherControl.setAttribute("aria-expanded", String(!otherPanel.hidden));
+      }
+      if (open) $("form:not([hidden]) input", panel).focus({ preventScroll: true });
     });
   }
 
   for (const [provider, label] of [["qq", "QQ 登录"], ["mua", "MUA 登录"]]) {
-    const control = providers[provider] ? el("a", "button secondary small", label) : button(label, "button secondary small");
+    const control = providers[provider] ? el("a", "button secondary", label) : button(label);
     if (providers[provider]) control.href = "/auth/" + provider + "/start";
     else control.disabled = true;
     unavailable ||= control.disabled === true;
@@ -210,16 +207,6 @@ function mountLegacyLogin(actions, session, onLogin, onPanelChanged) {
     actions.before(el("p", "", "本机投递实测 · 请从邮箱或短信获取验证码。账号在重启后清空。"));
   } else if (unavailable) {
     actions.before(el("p", "", "灰色的登录方式尚未开通。"));
-  }
-
-  return () => showPanel(null);
-
-  function showPanel(selected) {
-    for (const [control, panel] of panels) {
-      panel.hidden = panel !== selected;
-      control.setAttribute("aria-expanded", String(!panel.hidden));
-    }
-    onPanelChanged?.(Boolean(selected));
   }
 }
 

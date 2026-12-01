@@ -53,7 +53,6 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   let message = "";
   let fetching = false;
   let queued = false;
-  let loginLayer;
   const view = mountMapView(stage, $(".map-footer", layout), session.mapCountry, renderPins, signal);
 
   if (session.viewer) {
@@ -83,15 +82,15 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
         <li>${icon("calendar")}<div><strong>设置地点时段</strong>为老家和常驻地安排时段，也可以添加外出计划。</div></li>
         <li>${icon("shield")}<div><strong>控制地图可见性</strong>设置可约状态，或选择隐身。</div></li>
       </ul>`;
-    loginLayer = el("div", "login-layer");
-    loginLayer.innerHTML = `
-      <section class="login-card" id="login" aria-labelledby="login-title">
-        <h2 id="login-title">登录查看地图成员</h2>
+    const login = el("div", "map-mask");
+    login.innerHTML = `
+      <section class="login-card" id="login">
+        <h2>登录查看地图成员</h2>
         ${session.demo ? "<p>使用本机演示账号体验成员地图。</p>" : ""}
         <div class="login-actions"></div>
       </section>`;
-    document.body.append(loginLayer);
-    const actions = $(".login-actions", loginLayer);
+    stage.append(login);
+    const actions = $(".login-actions", login);
     if (session.demo) {
       for (const [account, label, type] of [
         ["member", "体验成员", "primary"], ["admin", "体验管理员", "secondary"],
@@ -105,7 +104,6 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       actions.classList.add("login-methods");
       mountLogin(actions, session, onLogin);
     }
-    positionLoginLayer(loginLayer, stage, signal);
     count.textContent = "登录后显示成员";
   }
 
@@ -259,32 +257,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   function dispose() {
     controls.abort();
     popover.close();
-    loginLayer?.remove();
   }
-}
-
-function positionLoginLayer(layer, stage, signal) {
-  const card = $(".login-card", layer);
-
-  function position() {
-    const map = stage.getBoundingClientRect();
-    const viewport = layer.getBoundingClientRect();
-    const horizontal = clampOffset(map.left + window.scrollX + map.width / 2, viewport.width, card.offsetWidth, 12);
-    // The former overlay had 38px above the card and 12px below it.
-    const vertical = clampOffset(map.top + window.scrollY + map.height / 2 + 13, viewport.height, card.offsetHeight, 8);
-    card.style.transform = "translate(" + horizontal + "px, " + vertical + "px)";
-  }
-
-  function clampOffset(anchor, viewportSize, cardSize, padding) {
-    const limit = Math.max(0, (viewportSize - cardSize) / 2 - padding);
-    return Math.max(-limit, Math.min(limit, anchor - viewportSize / 2));
-  }
-
-  position();
-  const resize = new ResizeObserver(position);
-  resize.observe(card);
-  window.addEventListener("resize", position, { signal });
-  signal.addEventListener("abort", () => resize.disconnect(), { once: true });
 }
 
 function cluster(members, point, width, height, pinHeight, nameWidth) {

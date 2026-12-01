@@ -164,6 +164,7 @@ function renderHeader(view) {
   } else {
     const login = button("成员登录", "button secondary small");
     login.addEventListener("click", () => {
+      $("#login")?.scrollIntoView({ block: "center" });
       ($("#login .login-panel:not([hidden]) .login-form:not([hidden]) input")
         ?? $("#login .button:not(:disabled)"))?.focus({ preventScroll: true });
     });
