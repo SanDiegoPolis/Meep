@@ -1,28 +1,6 @@
 import { $, api, button, el } from "./ui.js";
 
-export function renderLogin(main, session, onDemoLogin, onLogin) {
-  const page = el("section", "auth-page");
-  const card = el("section", "login-card");
-  const title = el("h1", "", session.demo ? "体验面基地图" : "登录面基地图");
-  const actions = el("div", "login-actions login-methods");
-  card.append(title, actions);
-  page.append(card);
-  main.replaceChildren(page);
-
-  if (session.demo) {
-    for (const [account, label, type] of [
-      ["member", "体验成员", "primary"], ["admin", "体验管理员", "secondary"],
-    ]) {
-      const control = button(label, "button " + type);
-      control.addEventListener("click", () => onDemoLogin(account, actions));
-      actions.append(control);
-    }
-  } else {
-    mountLogin(actions, session, onLogin);
-  }
-}
-
-function mountLogin(actions, session, onLogin) {
+export function mountLogin(actions, session, onLogin) {
   if (session.usernameLoginOrigin) {
     mountUsernameLogin(actions, session.usernameLoginOrigin, onLogin);
     if (!session.legacyLogin) {
@@ -107,6 +85,7 @@ function mountUsernameLogin(actions, origin, onLogin) {
 
   function setMode(createAccount, focus = true) {
     signingUp = createAccount;
+    form.classList.toggle("signup-form", signingUp);
     login.setAttribute("aria-pressed", String(!signingUp));
     register.setAttribute("aria-pressed", String(signingUp));
     form.action = signingUp ? "/api/register/password" : "/api/login/password";

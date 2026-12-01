@@ -1,6 +1,5 @@
 import { $, api, avatar, button, cityLabel, el, icon, notify } from "./ui.js";
 import { chooseMergedAccount } from "./account-merge.js";
-import { renderLogin } from "./login.js";
 import { mountMap } from "./map.js";
 import { renderAdmin, renderProfile } from "./forms.js";
 import { renderTrips } from "./trips.js";
@@ -89,23 +88,18 @@ async function renderPage() {
   disposeProfile = undefined;
   const requested = location.hash.slice(1);
   const viewer = session.viewer;
-  const view = !viewer ? "login" : ["profile", "trips"].includes(requested) ? requested
+  const view = viewer && ["profile", "trips"].includes(requested) ? requested
     : viewer?.admin && requested === "admin" ? "admin" : "map";
-  if (requested !== "main" && requested !== view) history.replaceState(null, "", "#" + view);
   if (view !== "profile") onboarding = false;
   renderHeader(view);
   window.scrollTo(0, 0);
-  document.title = "面基地图 · " + ({ login: "登录", map: "世界地图", profile: "个人资料", trips: "外出计划", admin: "管理面板" })[view];
-  if (view === "login") {
-    renderLogin(main, session, loginDemo, async (path, credentials) => {
+  document.title = "面基地图 · " + ({ map: "世界地图", profile: "个人资料", trips: "外出计划", admin: "管理面板" })[view];
+  if (view === "map") {
+    map = mountMap(main, session, loginDemo, resetSession, async (path, credentials) => {
       await api(path, "POST", credentials);
       await resetSession({ newMember: path === "/api/register/password" });
       showStartupNotices();
     });
-    return;
-  }
-  if (view === "map") {
-    map = mountMap(main, session, resetSession);
     return;
   }
   main.replaceChildren(el("p", "loading", "正在加载…"));
@@ -140,11 +134,9 @@ async function renderPage() {
 
 function renderHeader(view) {
   const viewer = session.viewer;
-  $(".brand").href = viewer ? "#map" : "#login";
-  $(".nav").hidden = !viewer;
   for (const link of document.querySelectorAll("[data-view]")) {
     const target = link.dataset.view;
-    link.hidden = target === "admin" && !viewer?.admin;
+    link.hidden = (target !== "map" && !viewer) || (target === "admin" && !viewer?.admin);
     if (target === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -169,6 +161,14 @@ function renderHeader(view) {
       }
     });
     account.append(label, logout);
+  } else {
+    const login = button("成员登录", "button secondary small");
+    login.addEventListener("click", () => {
+      $("#login")?.scrollIntoView({ block: "center" });
+      ($("#login .login-panel:not([hidden]) .login-form:not([hidden]) input")
+        ?? $("#login .button:not(:disabled)"))?.focus({ preventScroll: true });
+    });
+    account.append(login);
   }
 }
 
@@ -189,7 +189,7 @@ async function loginDemo(account, actions) {
 async function resetSession({ newMember = false } = {}) {
   session = await readSession();
   onboarding = newMember && Boolean(session.viewer);
-  history.replaceState(null, "", onboarding ? "/#profile" : session.viewer ? "/#map" : "/#login");
+  history.replaceState(null, "", onboarding ? "/#profile" : "/#map");
   await renderPage();
 }
 
