@@ -178,6 +178,55 @@ test("Loopback port 4207 verifies the code sent through Tencent SES without retu
   assert.ok((await session(cookie(signIn))).viewer);
 });
 
+test("Opt-in loopback email delivery binds and logs in to an existing username account", async (t) => {
+  const origin = "http://127.0.0.1:4206";
+  const sent = [];
+  let now = Date.now();
+  const delivery = createAuthDelivery(sesConfig, async (url, options) => {
+    assert.equal(url, "https://ses.tencentcloudapi.com/");
+    sent.push(JSON.parse(options.body));
+    return Response.json({ Response: { MessageId: "accepted" } });
+  }, () => now);
+  delivery.phone = async () => assert.fail("The loopback email switch enabled SMS.");
+  const { session, post } = await loginServer(t, {
+    origin, legacyLogin: true, localEmailVerification: true, delivery, clock: () => now,
+  });
+  const available = await session();
+  assert.equal(available.usernameLoginOrigin, origin);
+  assert.deepEqual(available.codeLogin, { email: true, phone: false, preview: false, liveTest: false, origin });
+  const registered = await post("register/password", { username: "邮箱测试", password: "Test-password-902" });
+  assert.equal(registered.status, 201);
+  const member = cookie(registered);
+  assert.match(member, /^mianji_session=/);
+  const user = (await session(member)).viewer;
+  const headers = { Cookie: member };
+  const email = { channel: "email", identifier: "existing-member@example.test" };
+  const first = await post("bindings/code/request", email, headers);
+  assert.equal(first.status, 200);
+  const binding = await first.json();
+  assert.equal(binding.previewCode, undefined);
+  const { code: bindingCode } = JSON.parse(sent[0].Template.TemplateData);
+  const proof = { ...email, challenge: binding.challenge, code: bindingCode };
+  assert.equal((await post("login/code/verify", proof)).status, 401);
+  const bound = await post("bindings/code/verify", proof, headers);
+  assert.equal((await bound.json()).bindings.email, "e•••@example.test");
+  assert.equal((await post("logout", {}, headers)).status, 200);
+
+  now += 60_000;
+  const next = await post("login/code/request", email);
+  assert.equal(next.status, 200);
+  const { challenge } = await next.json();
+  const { code } = JSON.parse(sent[1].Template.TemplateData);
+  const returned = await post("login/code/verify", { ...email, challenge, code });
+  assert.equal(returned.status, 200);
+  assert.equal((await session(cookie(returned))).viewer.id, user.id);
+
+  const otherHost = await loginServer(t, {
+    origin: "http://map.example.test", legacyLogin: true, localEmailVerification: true, delivery,
+  });
+  assert.equal((await otherHost.session()).codeLogin.email, false);
+});
+
 test("Loopback delivery testing uses the configured sender without exposing the code", async (t) => {
   const sent = [];
   const origin = "http://127.0.0.1:4180";

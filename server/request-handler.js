@@ -9,7 +9,8 @@ import { createVerification } from "./verification.js";
 
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
-  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest, clock = Date.now, latestRelease,
+  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest,
+  localEmailVerification = false, clock = Date.now, latestRelease,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -20,7 +21,9 @@ export function createRequestHandler({
   const localLiveTest = local && liveTest && !localPreview;
   const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
     && !demo && !preview && !liveTest;
-  const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
+  const allowLocalEmail = local && usernameLogin && localEmailVerification;
+  const allowedDelivery = secure || localLiveTest ? delivery : { email: allowLocalEmail ? delivery?.email : undefined };
+  const verification = createVerification(legacyLogin ? allowedDelivery : {}, localPreview, clock);
   const muaSchoolSuggestions = new Map();
   const cookieSuffix = localPreview || localLiveTest ? (localPreview ? "_preview_" : "_live_test_") + (appUrl.port || "80") : "";
   const cookiePrefix = secure ? "__Host-" : "";
