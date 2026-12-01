@@ -53,6 +53,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   let message = "";
   let fetching = false;
   let queued = false;
+  let loginLayer;
   const view = mountMapView(stage, $(".map-footer", layout), session.mapCountry, renderPins, signal);
 
   if (session.viewer) {
@@ -82,17 +83,18 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
         <li>${icon("calendar")}<div><strong>设置地点时段</strong>为老家和常驻地安排时段，也可以添加外出计划。</div></li>
         <li>${icon("shield")}<div><strong>控制地图可见性</strong>设置可约状态，或选择隐身。</div></li>
       </ul>`;
-    const login = el("div", "map-login-layer");
-    login.innerHTML = `
-      <section class="login-card" id="login">
-        <h2>登录查看地图成员</h2>
+    loginLayer = el("div", "login-layer");
+    loginLayer.innerHTML = `
+      <section class="login-card" id="login" aria-labelledby="login-title">
+        <h2 id="login-title">登录查看地图成员</h2>
         ${session.demo ? "<p>使用本机演示账号体验成员地图。</p>" : ""}
         <div class="login-actions"></div>
       </section>`;
-    const loginStage = el("div", "map-login-stage");
-    stage.before(loginStage);
-    loginStage.append(stage, login);
-    const actions = $(".login-actions", login);
+    loginLayer.addEventListener("wheel", (event) => {
+      if (!event.ctrlKey) event.preventDefault();
+    }, { passive: false, signal });
+    document.body.append(loginLayer);
+    const actions = $(".login-actions", loginLayer);
     if (session.demo) {
       for (const [account, label, type] of [
         ["member", "体验成员", "primary"], ["admin", "体验管理员", "secondary"],
@@ -259,6 +261,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   function dispose() {
     controls.abort();
     popover.close();
+    loginLayer?.remove();
   }
 }
 

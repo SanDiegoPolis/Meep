@@ -102,20 +102,17 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -.045em; line-height: 
 .avatar.a-5 { background: #dce9c4; color: #3b532b; }
 .map-mask { position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; background: #0b222750; padding: 38px 12px 12px; pointer-events: none; }
 .map-mask.empty { background: transparent; }
-.map-login-stage { position: relative; isolation: isolate; background: var(--dark); }
-.map-login-layer {
-  position: absolute;
+.login-layer {
+  position: fixed;
   inset: 0;
-  z-index: 5;
+  z-index: 25;
   display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  padding: clamp(8px, 1.2vw, 16px) 12px;
-  background: #0b222750;
+  padding: 8px 12px;
   pointer-events: none;
 }
 .login-card { max-width: 430px; text-align: center; background: #f9fcf7; border: 1px solid #dce9dc; padding: 22px 24px; border-radius: 14px; box-shadow: 0 13px 35px #0b232980; pointer-events: auto; cursor: auto; user-select: text; }
-.map-login-layer .login-card { max-height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scroll-padding-block: 12px; }
+.login-layer .login-card { min-width: 0; touch-action: pinch-zoom; }
 .login-card p { font-size: 13px; color: var(--muted); margin: 4px 0 12px; }
 .login-card h2 { font-size: 20px; }
 .login-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
@@ -149,6 +146,49 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -.045em; line-height: 
 .login-form-error { color: #9b3430; font-size: 13px; }
 .login-form-error:empty { display: none; }
 .login-card .hint { margin: 9px 0 0; }
+@media (max-height: 620px) {
+  .login-layer .login-card { padding: 12px 16px; }
+  .login-layer .login-card h2 { font-size: 18px; }
+  .login-layer .login-card p { margin: 4px 0 6px; }
+  .login-layer .login-methods { margin-top: 8px; }
+  .login-layer .login-form { gap: 5px; margin: 8px 0; }
+  .login-layer .login-form input { padding-block: 4px; }
+  .login-layer .alternate-login { margin-top: 7px; padding-top: 7px; }
+}
+@media (max-height: 520px) {
+  .login-layer .login-card:has(> .username-login-panel) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 6px;
+    align-items: center;
+    padding: 10px 12px;
+  }
+  .login-layer .login-card:has(> .username-login-panel) > h2 { font-size: 16px; text-align: left; }
+  .login-layer .login-card > .login-actions { margin: 0; gap: 4px; }
+  .login-layer .login-card > :is(.username-login-panel, .alternate-login) { grid-column: 1 / -1; }
+  .login-layer .provider-methods { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .login-layer .provider-methods .button { font-size: 11px; padding-inline: 2px; }
+  .login-layer .login-form .username-hint { margin: 3px 0; font-size: 12px; line-height: 1.4; }
+}
+@media (max-height: 520px) and (max-width: 539px) {
+  .login-layer .username-login-panel .login-form:has(input[name="confirmation"]:required) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .login-layer .username-login-panel .login-form > label:has(input[name="password"], input[name="confirmation"]) { grid-row: 2; }
+  .login-layer .username-login-panel .login-form > :is(label:has(input[name="username"]), :not(label)) { grid-column: 1 / -1; }
+}
+@media (max-height: 440px) and (min-width: 540px) {
+  .login-layer .login-card:has(.login-methods) { width: min(100%, 520px); max-width: 520px; }
+  .login-layer .login-card:has(> .username-login-panel) { padding-block: 8px; }
+  .login-layer .login-form { gap: 3px 5px; margin: 5px 0; }
+  .login-layer .login-form > .button { min-height: 34px; padding-block: 5px; }
+  .login-layer .alternate-login { margin-top: 5px; padding-top: 4px; }
+  .login-layer .provider-methods { margin-top: 4px; }
+  .login-layer .username-login-panel .login-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .login-layer .username-login-panel .login-form:has(input[name="confirmation"]:required) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .login-layer .username-login-panel .login-form > label { grid-row: 1; }
+  .login-layer .username-login-panel .login-form > :not(label) { grid-column: 1 / -1; }
+}
 .map-empty { background: #122a31e8; color: #e3ece7; padding: 9px 14px; border: 1px solid #668984; border-radius: 10px; font-size: 13px; }
 .panel { padding: 19px; }
 .panel-heading { display: flex; align-items: center; gap: 9px; justify-content: space-between; margin-bottom: 14px; }
