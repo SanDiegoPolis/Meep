@@ -112,6 +112,72 @@ test("MUA sign-in and binding suggest a school without writing it before confirm
   assert.equal((await session(member)).muaSchoolSuggestion, null);
 });
 
+const sesConfig = {
+  EMAIL_PROVIDER: "tencent-ses",
+  EMAIL_FROM: "Meep <login@example.test>",
+  TENCENT_SES_SECRET_ID: "fixture-id",
+  TENCENT_SES_SECRET_KEY: "fixture-key",
+  TENCENT_SES_REGION: "ap-guangzhou",
+  TENCENT_SES_TEMPLATE_ID: "100091",
+};
+
+test("Tencent SES uses a signed SendEmail request and treats API errors as delivery failures", async () => {
+  const sent = [];
+  let rejected = false;
+  const delivery = createAuthDelivery(sesConfig, async (url, options) => {
+    sent.push({ url, ...options });
+    return Response.json({ Response: rejected
+      ? { Error: { Code: "OperationDenied.TemplateStatusError" }, RequestId: "error" }
+      : { MessageId: "accepted", RequestId: "success" } });
+  }, () => Date.UTC(2026, 11, 2, 2));
+
+  await delivery.email("member@example.test", "012345");
+  const request = sent[0];
+  assert.equal(request.url, "https://ses.tencentcloudapi.com/");
+  assert.equal(request.method, "POST");
+  assert.equal(request.headers["X-TC-Action"], "SendEmail");
+  assert.equal(request.headers["X-TC-Version"], "2020-10-02");
+  assert.equal(request.headers["X-TC-Region"], "ap-guangzhou");
+  assert.equal(request.headers["X-TC-Timestamp"], "1796176800");
+  assert.equal(request.headers.Authorization, "TC3-HMAC-SHA256 Credential=fixture-id/2026-12-02/ses/tc3_request,"
+    + " SignedHeaders=content-type;host;x-tc-action, Signature=0be709f8f9ca3fd3962efe91f9a5a6e2f914d0869524d61277b5ae470504d9fc");
+  assert.deepEqual(JSON.parse(request.body), {
+    FromEmailAddress: "Meep <login@example.test>",
+    Destination: ["member@example.test"],
+    Subject: "面基地图登录验证码",
+    Template: { TemplateID: 100091, TemplateData: '{"code":"012345"}' },
+    TriggerType: 1,
+    Unsubscribe: "0",
+  });
+
+  rejected = true;
+  await assert.rejects(delivery.email("member@example.test", "987654"), /Tencent SES did not accept/);
+  assert.equal(createAuthDelivery({ ...sesConfig, TENCENT_SES_TEMPLATE_ID: "0", RESEND_API_KEY: "other-provider" }).email, undefined);
+});
+
+test("Loopback port 4207 verifies the code sent through Tencent SES without returning it in the page", async (t) => {
+  const origin = "http://127.0.0.1:4207";
+  const sent = [];
+  const delivery = createAuthDelivery(sesConfig, async (url, options) => {
+    sent.push({ url, payload: JSON.parse(options.body) });
+    return Response.json({ Response: { MessageId: "accepted" } });
+  });
+  const { session, post } = await loginServer(t, { origin, delivery, liveTest: true });
+  assert.deepEqual((await session()).codeLogin, { email: true, phone: false, preview: false, liveTest: true, origin });
+  const email = { channel: "email", identifier: "member@example.test" };
+  const requested = await post("login/code/request", email);
+  assert.equal(requested.status, 200);
+  const { challenge, previewCode } = await requested.json();
+  assert.equal(previewCode, undefined);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].payload.Destination, [email.identifier]);
+  const { code } = JSON.parse(sent[0].payload.Template.TemplateData);
+  const signIn = await post("login/code/verify", { ...email, challenge, code });
+  assert.equal(signIn.status, 200);
+  assert.match(cookie(signIn), /^mianji_session_live_test_4207=/);
+  assert.ok((await session(cookie(signIn))).viewer);
+});
+
 test("Loopback delivery testing uses the configured sender without exposing the code", async (t) => {
   const sent = [];
   const origin = "http://127.0.0.1:4180";
