@@ -96,7 +96,6 @@ export function mountMapView(stage, toolbarHost, country, onChange, signal) {
   zoomOut.addEventListener("click", () => move(camera.zoom / zoomSettings.step), { signal });
   showWorld.addEventListener("click", () => show(world), { signal });
   stage.addEventListener("wheel", (event) => {
-    if (event.target.closest(".login-card")) return;
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
     const factor = Math.exp(-clamp(event.deltaY * unit, -300, 300) * .0025);
     const zoom = clamp(camera.zoom * factor, 1, zoomSettings.limit);
@@ -118,7 +117,7 @@ export function mountMapView(stage, toolbarHost, country, onChange, signal) {
     event.preventDefault();
   }, { signal });
   stage.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || pointers.size >= 2 || event.target.closest(".map-actions, .login-card")) return;
+    if (event.button !== 0 || pointers.size >= 2 || event.target.closest(".map-actions")) return;
     if (!pointers.size) suppressPinClick = false;
     if (event.pointerType === "mouse" && event.target.closest(".map-pin")) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });

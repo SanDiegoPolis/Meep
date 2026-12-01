@@ -1,13 +1,12 @@
 import { $, api, avatar, cityLabel, dateRange, el, heading, icon, iconButton, statusPill } from "./ui.js";
 import { mountMapView } from "./map-view.js";
-import { mountLogin } from "./login.js";
 
 const collator = new Intl.Collator("zh-CN");
 const nickname = (member) => member.nickname || "社区成员";
 const compareByNickname = (a, b) => collator.compare(nickname(a), nickname(b));
 const nextVisitDate = (member) => member.visit.periods?.[0]?.start ?? "9999-12-31";
 
-export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) {
+export function mountMap(main, session, onSessionExpired) {
   const title = heading("世界地图", "网站会保留最近一次识别到的登录城市。");
   title.classList.add("map-hero");
   main.replaceChildren(title);
@@ -19,7 +18,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
         <div class="map-surface" role="img" aria-label="世界地图底图"></div>
         <div class="map-chrome">${icon("globe")}<span class="map-view-label"></span></div>
         <div class="map-pins" aria-label="成员地图标记"></div>
-        <div class="map-mask empty" hidden><p class="map-empty"></p></div>
+        <div class="map-mask" hidden><p class="map-empty"></p></div>
       </div>
       <div class="map-footer">
         <span>${icon("pin")} 城市级定位</span>
@@ -27,13 +26,12 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
       </div>
     </section>
     <aside class="map-sidebar" data-list="nearby">
-      ${session.viewer ? `
-        <div class="map-list-switch" role="group" aria-label="地图成员列表">
-          <button type="button" data-list="nearby" aria-controls="map-nearby" aria-pressed="true">同城与来访</button>
-          <button type="button" data-list="roster" aria-controls="map-roster" aria-pressed="false">地图成员</button>
-        </div>
-        <section id="map-nearby" class="panel city-overview" aria-label="同城与来访" hidden></section>` : ""}
-      <section id="map-roster" class="panel ${session.viewer ? "roster" : ""} map-roster" aria-label="地图成员"></section>
+      <div class="map-list-switch" role="group" aria-label="地图成员列表">
+        <button type="button" data-list="nearby" aria-controls="map-nearby" aria-pressed="true">同城与来访</button>
+        <button type="button" data-list="roster" aria-controls="map-roster" aria-pressed="false">地图成员</button>
+      </div>
+      <section id="map-nearby" class="panel city-overview" aria-label="同城与来访" hidden></section>
+      <section id="map-roster" class="panel roster map-roster" aria-label="地图成员"></section>
     </aside>`;
   main.append(layout);
 
@@ -49,63 +47,30 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   let members = [];
   let signature = null;
   let query = "";
-  let loading = Boolean(session.viewer);
+  let loading = true;
   let message = "";
   let fetching = false;
   let queued = false;
   const view = mountMapView(stage, $(".map-footer", layout), session.mapCountry, renderPins, signal);
 
-  if (session.viewer) {
-    view.setOwnCity(null);
-    const sidebar = $(".map-sidebar", layout);
-    const tabs = sidebar.querySelectorAll(".map-list-switch button");
-    for (const tab of tabs) tab.addEventListener("click", () => {
-      sidebar.dataset.list = tab.dataset.list;
-      for (const option of tabs) option.setAttribute("aria-pressed", String(option === tab));
-      popover.close();
-    }, { signal });
-    roster.innerHTML = `
-      <div class="panel-heading"><h2>地图成员</h2><span class="badge" id="roster-count">—</span></div>
-      <label class="searchbox">${icon("search")}<input type="search" maxlength="80" placeholder="搜索昵称或城市" aria-label="搜索地图成员"></label>
-      <div class="roster-list"></div>`;
-    $("input", roster).addEventListener("input", (event) => {
-      query = event.target.value.trim().toLocaleLowerCase();
-      redraw();
-    });
+  view.setOwnCity(null);
+  const sidebar = $(".map-sidebar", layout);
+  const tabs = sidebar.querySelectorAll(".map-list-switch button");
+  for (const tab of tabs) tab.addEventListener("click", () => {
+    sidebar.dataset.list = tab.dataset.list;
+    for (const option of tabs) option.setAttribute("aria-pressed", String(option === tab));
+    popover.close();
+  }, { signal });
+  roster.innerHTML = `
+    <div class="panel-heading"><h2>地图成员</h2><span class="badge" id="roster-count">—</span></div>
+    <label class="searchbox">${icon("search")}<input type="search" maxlength="80" placeholder="搜索昵称或城市" aria-label="搜索地图成员"></label>
+    <div class="roster-list"></div>`;
+  $("input", roster).addEventListener("input", (event) => {
+    query = event.target.value.trim().toLocaleLowerCase();
     redraw();
-    void refresh();
-  } else {
-    roster.innerHTML = `
-      <div class="panel-heading"><h2>如何使用地图</h2></div>
-      <ul class="guide-list">
-        <li>${icon("pin")}<div><strong>城市级位置</strong>地图上的位置以城市为单位。</div></li>
-        <li>${icon("calendar")}<div><strong>设置地点时段</strong>为老家和常驻地安排时段，也可以添加外出计划。</div></li>
-        <li>${icon("shield")}<div><strong>控制地图可见性</strong>设置可约状态，或选择隐身。</div></li>
-      </ul>`;
-    const login = el("div", "map-mask");
-    login.innerHTML = `
-      <section class="login-card" id="login">
-        <h2>登录查看地图成员</h2>
-        ${session.demo ? "<p>使用本机演示账号体验成员地图。</p>" : ""}
-        <div class="login-actions"></div>
-      </section>`;
-    stage.append(login);
-    const actions = $(".login-actions", login);
-    if (session.demo) {
-      for (const [account, label, type] of [
-        ["member", "体验成员", "primary"], ["admin", "体验管理员", "secondary"],
-      ]) {
-        const control = el("button", "button " + type, label);
-        control.type = "button";
-        control.addEventListener("click", () => onDemoLogin(account, actions));
-        actions.append(control);
-      }
-    } else {
-      actions.classList.add("login-methods");
-      mountLogin(actions, session, onLogin);
-    }
-    count.textContent = "登录后显示成员";
-  }
+  });
+  redraw();
+  void refresh();
 
   return { refresh, dispose };
 
@@ -138,7 +103,6 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   }
 
   function renderPins() {
-    if (!session.viewer) return;
     popover.close();
     const { clientWidth: width, clientHeight: height } = stage;
     const style = getComputedStyle(stage);
@@ -212,7 +176,7 @@ export function mountMap(main, session, onDemoLogin, onSessionExpired, onLogin) 
   }
 
   async function refresh() {
-    if (!session.viewer || signal.aborted) return;
+    if (signal.aborted) return;
     if (fetching) {
       queued = true;
       return;
