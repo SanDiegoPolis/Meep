@@ -1,6 +1,8 @@
 # GitHub Actions 部署 Meep
 
-拉取请求和推送到 main 的提交会运行测试。设置仓库变量 DEPLOY_ENABLED=true 后，main 上通过测试的提交会自动部署到 Linux 服务器。也可以在 Actions → CI/CD → Run workflow 手动运行 main。
+拉取请求和推送到 `main` 的提交会运行测试。测试通过后，Actions 上传该提交的发布包，再在临时 Ubuntu 虚拟机上通过 SSH 部署，检查首页和 `/api/session`。虚拟机随着作业结束回收。
+
+设置仓库变量 `DEPLOY_ENABLED=true` 后，`main` 上通过临时部署验收的发布包会自动部署到正式 Linux 服务器。也可以在 Actions → CI/CD → Run workflow 手动运行 `main`。
 
 ## 服务器初始化
 
