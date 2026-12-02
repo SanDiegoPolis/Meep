@@ -37,7 +37,7 @@ async function loginServer(t, options) {
 
 const cookie = (response) => response.headers.get("set-cookie").split(";")[0];
 
-test("MUA reads the registered email only for an explicit binding flow", async () => {
+test("MUA reads the registered email only when the caller requests it", async () => {
   const { mua } = createProviders({ MUA_CLIENT_ID: "test", MUA_CLIENT_SECRET: "test" }, async (url) =>
     Response.json(url.endsWith("/token")
       ? { access_token: "test-access-token" }
@@ -406,4 +406,45 @@ test("MUA email is optional and a verified email already owned by another accoun
   assert.equal((await profile(target)).bindings.email, null);
   assert.equal((await session(cookie(await authorize("b")))).viewer.id, targetId);
   assert.equal((await session(cookie(await verify("login/code", otherEmail)))).viewer.id, otherId);
+});
+
+test("Direct MUA sign-in offers a deliverable email once and leaves virtual MUA addresses alone", async (t) => {
+  const origin = "http://127.0.0.1:4181";
+  const providers = previewProviders(origin);
+  const originalComplete = providers.mua.complete;
+  providers.mua.complete = (uri, code, verifier, options) => {
+    const identity = originalComplete(uri, code, verifier, options);
+    return code === "b" ? { ...identity, email: "test@10337.mua" } : identity;
+  };
+  const { get, post, session } = await loginServer(t, { origin, preview: true, providers });
+  const claimPath = "bindings/mua/email/claim";
+  async function signIn(code) {
+    const start = await get("/auth/mua/start");
+    const state = new URL(start.headers.get("location")).searchParams.get("state");
+    return get("/auth/mua/callback?state=" + state + "&code=" + code, cookie(start));
+  }
+
+  const signInA = await signIn("a");
+  assert.equal(signInA.headers.get("location"), "/?login=mua-email#profile");
+  const member = cookie(signInA);
+  const headers = { Cookie: member };
+  const id = (await session(member)).viewer.id;
+  const profile = await (await get("/api/profile", member)).json();
+  assert.equal(profile.bindings.email, null);
+  const { email } = await (await post(claimPath, {}, headers)).json();
+  assert.equal(email, "mua-a@example.test");
+  assert.deepEqual(await (await post(claimPath, {}, headers)).json(), { email: null });
+
+  const emailInput = { channel: "email", identifier: email };
+  const request = await post("bindings/code/request", emailInput, headers);
+  assert.equal(request.status, 200);
+  const { challenge, previewCode: code } = await request.json();
+  assert.equal((await post("bindings/code/verify", { ...emailInput, challenge, code }, headers)).status, 200);
+  const returning = await signIn("a");
+  assert.equal(returning.headers.get("location"), "/");
+  assert.equal((await session(cookie(returning))).viewer.id, id);
+
+  const virtual = await signIn("b");
+  assert.equal(virtual.headers.get("location"), "/");
+  assert.deepEqual(await (await post(claimPath, {}, { Cookie: cookie(virtual) })).json(), { email: null });
 });

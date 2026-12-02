@@ -408,6 +408,21 @@ export function createRequestHandler({
     res.setHeader("Set-Cookie", cookie(sessionCookie, token, 30 * 24 * 60 * 60));
   }
 
+  async function rememberMuaEmail(identity, context) {
+    const email = loginIdentifier(identity.email);
+    if (!context || !email?.includes("@") || email.endsWith(".mua") || (await store.bindings(context.account)).email) {
+      return false;
+    }
+    const hash = context.session.token_hash;
+    const lifetime = 5 * 60_000;
+    const pending = { email, subject: identity.subject, expires: clock() + lifetime };
+    pendingMuaEmails.set(hash, pending);
+    setTimeout(() => {
+      if (pendingMuaEmails.get(hash) === pending) pendingMuaEmails.delete(hash);
+    }, lifetime).unref?.();
+    return true;
+  }
+
   async function startOAuth(req, res, name, now, intent) {
     const redirectUri = origin + "/auth/" + name + "/callback";
     const existing = cookieValue(req, oauthCookie);
@@ -432,7 +447,7 @@ export function createRequestHandler({
     const syncing = Boolean(flow.avatar_session_hash);
     if (!legacyLogin && !syncing) return redirect(res, "/?login=unavailable");
     const binding = Boolean(flow.bind_session_hash);
-    const includeEmail = binding && name === "mua" && verification.enabled.email;
+    const includeEmail = name === "mua" && verification.enabled.email;
     const expectedSession = flow.bind_session_hash ?? flow.avatar_session_hash;
     const result = (status) => redirect(res, binding ? "/?binding=" + status + "#profile"
       : syncing ? "/?qqAvatar=" + status + "#profile" : "/?login=" + status);
@@ -450,16 +465,8 @@ export function createRequestHandler({
           const status = await store.bindOAuth(current.account, identity, {
             sessionHash: expectedSession, now: clock(), admins,
           });
-          const email = includeEmail && loginIdentifier(identity.email);
-          if (!email || !email.includes("@") || (await store.bindings(current.account)).email) return result(status);
-
-          const now = clock();
-          const pending = { email, subject: identity.subject, expires: now + 5 * 60_000 };
-          pendingMuaEmails.set(expectedSession, pending);
-          setTimeout(() => {
-            if (pendingMuaEmails.get(expectedSession) === pending) pendingMuaEmails.delete(expectedSession);
-          }, pending.expires - now).unref?.();
-          return result(status === "ok" ? "email" : status);
+          const offerEmail = includeEmail && await rememberMuaEmail(identity, current);
+          return result(status === "ok" && offerEmail ? "email" : status);
         }
         const linkedQQ = await store.oauthSubject(current.account, "qq");
         if (linkedQQ && linkedQQ !== identity.subject) return result("mismatch");
@@ -469,7 +476,11 @@ export function createRequestHandler({
       }
       const city = await geo.city(req);
       const signedAt = clock();
-      setSession(res, await store.signIn(identity, city, signedAt, today(signedAt), previousToken));
+      const newToken = await store.signIn(identity, city, signedAt, today(signedAt), previousToken);
+      setSession(res, newToken);
+      if (includeEmail && await rememberMuaEmail(identity, await store.getSession(newToken, signedAt))) {
+        return redirect(res, "/?login=mua-email#profile");
+      }
       return redirect(res, "/");
     } catch (error) {
       if (binding && error instanceof HttpError && error.status === 409) return result("conflict");

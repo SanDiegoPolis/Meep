@@ -202,7 +202,8 @@ async function showAuthResult() {
   const query = new URLSearchParams(location.search);
   const sync = query.get("qqAvatar");
   const binding = query.get("binding");
-  const code = binding || sync || query.get("login");
+  const login = query.get("login");
+  const code = binding || sync || login;
   if (!code) return;
   if (binding === "merge") {
     try {
@@ -219,8 +220,8 @@ async function showAuthResult() {
     history.replaceState(null, "", location.pathname + location.hash);
     return;
   }
-  if (binding === "email") {
-    notify("MUA 已绑定");
+  if (binding === "email" || login === "mua-email") {
+    if (binding === "email") notify("MUA 已绑定");
     try {
       await offerMuaEmailBinding();
     } catch (error) {
