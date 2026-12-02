@@ -4,7 +4,7 @@ import { startProfileTour } from "./profile-tour.js";
 
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
-export function renderProfile(main, data, session, onSaved, { onboarding = false, onGuideEnd } = {}) {
+export function renderProfile(main, data, session, onSaved, { onboarding = false, onGuideEnd, muaEmail } = {}) {
   const form = el("form");
   form.id = "profile-form";
   const { header, submit, errorLine } = saveHeader(form.id, "保存资料",
@@ -227,7 +227,7 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
     }
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
-  const content = session.legacyLogin ? [accountBindings(data.bindings, session), form] : [form];
+  const content = session.legacyLogin ? [accountBindings(data.bindings, session, muaEmail), form] : [form];
   main.replaceChildren(header, ...content, account, calendar.dialog);
   if (onboarding) {
     const field = (name) => $("#profile-" + name, form)?.closest(".field");
@@ -363,7 +363,7 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
   }
 }
 
-function accountBindings(bindings, session) {
+function accountBindings(bindings, session, muaEmail) {
   const section = el("section", "panel account-bindings");
   section.innerHTML = `
     <div class="panel-heading"><h2>账号绑定</h2></div>
@@ -376,7 +376,31 @@ function accountBindings(bindings, session) {
   const error = $(".binding-error", section);
   const canonical = location.origin === session.codeLogin.origin;
   render();
+  if (muaEmail) {
+    const emailButton = $('button[data-binding-channel="email"]:not(:disabled)', grid);
+    if (emailButton) showContactForm("email", "邮箱", emailButton, muaEmail);
+  }
   return section;
+
+  function showContactForm(channel, label, control, prefill) {
+    const open = Boolean(prefill) || control.getAttribute("aria-expanded") !== "true";
+    for (const other of grid.querySelectorAll("[aria-expanded]")) {
+      other.setAttribute("aria-expanded", String(open && other === control));
+    }
+    container.hidden = !open;
+    container.replaceChildren();
+    if (!open) return;
+    const form = bindingCodeForm(channel, label, async (path, payload) => {
+      const result = await api(path, "POST", payload);
+      bindings = result.bindings;
+      render(channel);
+      notify(label + "已绑定");
+    });
+    container.append(form);
+    const identifier = $('input[name="identifier"]', form);
+    if (prefill) identifier.value = prefill;
+    else identifier.focus();
+  }
 
   function render(focusChannel) {
     grid.replaceChildren();
@@ -396,27 +420,14 @@ function accountBindings(bindings, session) {
         const bind = button("绑定" + label, "button secondary small");
         bind.disabled = !enabled;
         if (contact) {
+          bind.dataset.bindingChannel = channel;
           bind.setAttribute("aria-controls", container.id);
           bind.setAttribute("aria-expanded", "false");
         }
         bind.addEventListener("click", async () => {
           error.textContent = "";
           if (contact) {
-            const open = bind.getAttribute("aria-expanded") !== "true";
-            for (const control of grid.querySelectorAll("[aria-expanded]")) {
-              control.setAttribute("aria-expanded", String(open && control === bind));
-            }
-            container.hidden = !open;
-            container.replaceChildren();
-            if (open) {
-              container.append(bindingCodeForm(channel, label, async (path, payload) => {
-                const result = await api(path, "POST", payload);
-                bindings = result.bindings;
-                render(channel);
-                notify(label + "已绑定");
-              }));
-              $("input", container).focus();
-            }
+            showContactForm(channel, label, bind);
             return;
           }
           bind.disabled = true;

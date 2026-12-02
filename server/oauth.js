@@ -51,7 +51,7 @@ export function createProviders(env, request = fetch) {
         }
         return { url: addParams(muaBase + "/authorize", params), verifier };
       },
-      async complete(redirectUri, code, verifier) {
+      async complete(redirectUri, code, verifier, { includeEmail = false } = {}) {
         const form = new URLSearchParams({
           grant_type: "authorization_code", client_id: clientId, client_secret: env.MUA_CLIENT_SECRET,
           redirect_uri: redirectUri, code,
@@ -68,6 +68,7 @@ export function createProviders(env, request = fetch) {
         return {
           provider: "mua", subject, nickname: nickname(name),
           avatar: avatarUrl(avatar, new URL(muaBase).origin),
+          ...(includeEmail && typeof profile.email === "string" ? { email: profile.email } : {}),
         };
       },
     };
