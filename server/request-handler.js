@@ -10,7 +10,7 @@ import { createVerification } from "./verification.js";
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
   preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest,
-  localEmailVerification = false, clock = Date.now, latestRelease,
+  localEmailVerification = false, previewUsernameLogin = false, clock = Date.now, latestRelease,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -20,7 +20,7 @@ export function createRequestHandler({
   const localPreview = local && preview;
   const localLiveTest = local && liveTest && !localPreview;
   const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
-    && !demo && !preview && !liveTest;
+    && !demo && !liveTest && (!preview || (localPreview && previewUsernameLogin));
   const allowLocalEmail = local && usernameLogin && localEmailVerification;
   const allowedDelivery = secure || localLiveTest ? delivery : { email: allowLocalEmail ? delivery?.email : undefined };
   const verification = createVerification(legacyLogin ? allowedDelivery : {}, localPreview, clock);
