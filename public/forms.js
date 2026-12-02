@@ -386,7 +386,7 @@ function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
   note.setAttribute("aria-labelledby", message.id);
   input.setAttribute("aria-describedby", message.id);
   const actions = el("div", "school-suggestion-actions");
-  const use = button("更换学校", "button primary small");
+  const use = button(current ? "更换学校" : "用这所学校", "button primary small");
   const skip = button(current ? "保留原学校" : "先不填", "button secondary small");
   const error = el("p", "error");
   error.setAttribute("role", "alert");
