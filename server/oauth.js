@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { HttpError } from "./profile.js";
 import { nonce } from "./store.js";
+import { schoolForMuaEmail } from "./mua-schools.js";
 
 const qqBase = "https://graph.qq.com";
 const muaBase = "https://skin.mualliance.ltd/api/union/oauth2";
@@ -66,6 +67,7 @@ export function createProviders(env, request = fetch) {
         const name = readField(profile, env.MUA_NAME_FIELD || "nickname");
         const avatar = env.MUA_AVATAR_FIELD ? readField(profile, env.MUA_AVATAR_FIELD) : null;
         return {
+          schoolSuggestion: schoolForMuaEmail(profile.email),
           provider: "mua", subject, nickname: nickname(name),
           avatar: avatarUrl(avatar, new URL(muaBase).origin),
           ...(includeEmail && typeof profile.email === "string" ? { email: profile.email } : {}),

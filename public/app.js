@@ -23,9 +23,12 @@ void boot();
 async function boot() {
   try {
     session = await readSession();
-    await renderPage();
+    if (session.muaSchoolSuggestion && (!location.hash || location.hash === "#map")) {
+      history.replaceState(null, "", location.pathname + location.search + "#profile");
+    }
+    await renderPage({ focusSchoolSuggestion: true });
     await showAuthResult();
-    showStartupNotices();
+    if (!$(".school-suggestion", main)) showStartupNotices();
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
@@ -80,7 +83,7 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   popup.showModal();
 }
 
-async function renderPage({ muaEmail } = {}) {
+async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
   const id = ++renderId;
   map?.dispose();
   map = null;
@@ -119,6 +122,15 @@ async function renderPage({ muaEmail } = {}) {
     }, {
       onboarding,
       muaEmail,
+      focusSchoolSuggestion,
+      async onSchoolSuggestion(accepted, current) {
+        const result = await api("/api/profile/school-suggestion", "POST", { accepted, current });
+        if (viewer === session.viewer) {
+          session.muaSchoolSuggestion = null;
+          showStartupNotices();
+        }
+        return result.school;
+      },
       onGuideEnd: () => {
         onboarding = false;
         void checkReleaseAnnouncement();
@@ -210,7 +222,7 @@ async function showAuthResult() {
       const preview = await api("/api/bindings/merge");
       if (await chooseMergedAccount(preview)) {
         session = await readSession();
-        await renderPage();
+        await renderPage({ focusSchoolSuggestion: true });
         notify("账号已合并");
         if (preview.provider === "mua") await offerMuaEmailBinding();
       }

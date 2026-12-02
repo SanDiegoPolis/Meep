@@ -452,6 +452,12 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
         return account(accountById.get(id));
       });
     },
+    saveSuggestedSchool(id, school, previous) {
+      return db.prepare(`
+        UPDATE accounts SET profile = json_set(profile, '$.school', ?)
+        WHERE id = ? AND COALESCE(json_extract(profile, '$.school'), '') = ?
+      `).run(school, id, previous).changes === 1;
+    },
     saveSettings(value) {
       db.prepare("UPDATE site_settings SET settings = ? WHERE id = 1").run(JSON.stringify(value));
     },
