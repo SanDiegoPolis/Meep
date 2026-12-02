@@ -10,7 +10,7 @@ import { createVerification } from "./verification.js";
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
   preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest,
-  localEmailVerification = false, previewUsernameLogin = false, clock = Date.now, latestRelease,
+  localEmailVerification = false, previewUsernameLogin = false, resetPreviewData, clock = Date.now, latestRelease,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -18,6 +18,7 @@ export function createRequestHandler({
   const appUrl = new URL(origin);
   const local = appUrl.protocol === "http:" && appUrl.hostname === "127.0.0.1";
   const localPreview = local && preview;
+  const canResetPreview = localPreview && typeof resetPreviewData === "function";
   const localLiveTest = local && liveTest && !localPreview;
   const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
     && !demo && !liveTest && (!preview || (localPreview && previewUsernameLogin));
@@ -62,6 +63,12 @@ export function createRequestHandler({
 
       if (path.startsWith("/api/") && method !== "GET" && req.headers.origin !== origin) {
         throw new HttpError(403, "请从本站页面提交请求。");
+      }
+      if (method === "DELETE" && path === "/api/preview/site-data") {
+        if (!canResetPreview) throw new HttpError(404, "此功能仅在本机测试版中可用。");
+        await resetPreviewData();
+        res.setHeader("Set-Cookie", [cookie(sessionCookie, "", 0), cookie(oauthCookie, "", 0)]);
+        return json(res, { ok: true });
       }
       if (demo && method === "POST" && path === "/api/demo") {
         const { account } = await body(req);
@@ -130,6 +137,7 @@ export function createRequestHandler({
         const muaSchoolSuggestion = await schoolSuggestion(context, now);
         return json(res, {
           demo, legacyLogin,
+          ...(canResetPreview ? { previewSiteReset: true } : {}),
           providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
           qqAvatar: Boolean(providers.qq) && !localPreview,
           usernameLoginOrigin: usernameLogin ? origin : null,

@@ -205,6 +205,46 @@ function renderHeader(view) {
     });
     account.append(login);
   }
+  if (session.previewSiteReset) {
+    const reset = button("重置测试站", "button secondary small");
+    reset.addEventListener("click", showPreviewSiteReset);
+    account.append(reset);
+  }
+}
+
+function showPreviewSiteReset() {
+  const popup = el("dialog", "location-dialog");
+  const title = el("h2", "", "重置整个测试站？");
+  title.id = "preview-site-reset-title";
+  popup.setAttribute("aria-labelledby", title.id);
+  const description = el("p", "", "测试账号、绑定、个人资料、行程和公告已读记录都会清空，然后恢复初始演示数据。");
+  const actions = el("div", "dialog-actions");
+  const cancel = button("取消");
+  const confirm = button("确认重置", "button primary");
+  const error = el("p", "error binding-error");
+  error.setAttribute("role", "alert");
+  cancel.autofocus = true;
+  cancel.addEventListener("click", () => popup.close());
+  confirm.addEventListener("click", async () => {
+    confirm.disabled = cancel.disabled = true;
+    error.textContent = "";
+    try {
+      await api("/api/preview/site-data", "DELETE");
+      history.replaceState(null, "", "/#map");
+      location.reload();
+    } catch (failure) {
+      error.textContent = failure.message;
+      confirm.disabled = cancel.disabled = false;
+    }
+  });
+  popup.addEventListener("cancel", (event) => {
+    if (confirm.disabled) event.preventDefault();
+  });
+  popup.addEventListener("close", () => popup.remove(), { once: true });
+  actions.append(cancel, confirm);
+  popup.append(title, description, error, actions);
+  document.body.append(popup);
+  popup.showModal();
 }
 
 async function loginDemo(account, actions) {

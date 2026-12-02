@@ -688,3 +688,25 @@ test("Preview bindings can be removed by channel or reset while keeping original
   assert.equal((await regular.remove("preview/bindings", cookieHeader)).status, 404);
   assert.equal((await regular.remove("preview/bindings/qq", cookieHeader)).status, 404);
 });
+
+test("Resetting the whole site requires an explicitly enabled loopback preview", async (t) => {
+  const origin = "http://127.0.0.1:4181";
+  let resets = 0;
+  const resetPreviewData = () => { resets++; };
+  const live = await loginServer(t, { origin: "https://map.example.test", preview: true, resetPreviewData });
+  const ordinary = await loginServer(t, { origin, preview: true });
+  const preview = await loginServer(t, { origin, preview: true, resetPreviewData });
+  assert.equal((await live.session()).previewSiteReset, undefined);
+  assert.equal((await ordinary.session()).previewSiteReset, undefined);
+  assert.equal((await preview.session()).previewSiteReset, true);
+  assert.equal((await live.remove("preview/site-data")).status, 404);
+  assert.equal((await ordinary.remove("preview/site-data")).status, 404);
+  assert.equal((await preview.remove("preview/site-data", { Origin: "https://other.example.test" })).status, 403);
+  assert.equal(resets, 0);
+  const response = await preview.remove("preview/site-data");
+  assert.equal(response.status, 200);
+  assert.equal(resets, 1);
+  const cookies = response.headers.getSetCookie();
+  assert.equal(cookies.length, 2);
+  assert.ok(cookies.every((value) => value.includes("Max-Age=0")));
+});
