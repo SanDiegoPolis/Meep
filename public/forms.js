@@ -405,8 +405,14 @@ function accountBindings(bindings, session, muaEmail, previewUnbindable) {
     });
     container.append(form);
     const identifier = $('input[name="identifier"]', form);
-    if (prefill) identifier.value = prefill;
-    else identifier.focus();
+    if (prefill) {
+      identifier.value = prefill;
+      if (session.codeLogin.preview) queueMicrotask(() => {
+        if (form.isConnected) $("button[type='button']", form).click();
+      });
+    } else {
+      identifier.focus();
+    }
   }
 
   function render(focusChannel) {
