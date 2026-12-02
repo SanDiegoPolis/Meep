@@ -78,7 +78,7 @@ node --env-file-if-exists=.env server/member.js reset --username member_name
 
 公网发码按渠道在 `.env` 中配置，配置后重启服务。
 
-- 邮箱使用 `RESEND_API_KEY` 和 `EMAIL_FROM`，发件地址使用已在 Resend 验证的域名。 [Resend 发信文档](https://resend.com/docs/api-reference/emails/send-email)
+- 邮箱默认使用 Resend，填写 `RESEND_API_KEY` 和 `EMAIL_FROM`。选择腾讯云时，设置 `EMAIL_PROVIDER=tencent-ses`，填写 `TENCENT_SES_SECRET_ID`、`TENCENT_SES_SECRET_KEY`、`TENCENT_SES_REGION`、`TENCENT_SES_TEMPLATE_ID` 和 `EMAIL_FROM`。发件地址和已审核的模板须在同一地域，正文用 `{{code}}` 表示验证码。同一配置也可放在 `.env.auth-test`，用 `AUTH_LIVE_TEST_PORT=4207` 在本机实测。 [Resend 发信文档](https://resend.com/docs/api-reference/emails/send-email) · [腾讯云发信文档](https://cloud.tencent.com/document/api/1288/51034)
 - 短信使用 `TENCENT_SMS_SECRET_ID`、`TENCENT_SMS_SECRET_KEY`、`TENCENT_SMS_APP_ID`、`TENCENT_SMS_SIGN_NAME` 和 `TENCENT_SMS_TEMPLATE_ID`。填入通过审核的签名内容及只含一个验证码变量的模板。发送国际或港澳台短信需要对应地区的模板。 [腾讯云短信文档](https://cloud.tencent.com/document/product/382/55981)
 
 管理员仍可手动开通密码账号。同一次开通绑定邮箱和手机号时，两项都能登录同一个账号。
