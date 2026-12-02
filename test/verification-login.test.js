@@ -448,3 +448,52 @@ test("Direct MUA sign-in offers a deliverable email once and leaves virtual MUA 
   assert.equal(virtual.headers.get("location"), "/");
   assert.deepEqual(await (await post(claimPath, {}, { Cookie: cookie(virtual) })).json(), { email: null });
 });
+
+test("Preview bindings can be removed by channel or reset while keeping original sign-ins", async (t) => {
+  const origin = "http://127.0.0.1:4181";
+  const { store, get, post, remove } = await loginServer(t, { origin, preview: true });
+  const now = Date.now();
+  const day = "2026-12-02";
+  const starter = store.registerUsername({ username: "preview", nickname: "预览成员", hash: "unused" }, null, now, day);
+  const owner = store.getSession(starter, now).account;
+  const primaryEmail = "primary@example.test";
+  const memberToken = store.signInVerified(primaryEmail, null, now, day);
+  const member = store.getSession(memberToken, now).account;
+  const auth = (token) => "mianji_session_preview_4181=" + token;
+  const headers = { Cookie: auth(starter) };
+  const ownProfile = async (token) => (await get("/api/profile", auth(token))).json();
+
+  store.bindContact(owner, "email", "extra@example.test");
+  store.bindContact(owner, "phone", "+8613800138000");
+  store.bindContact(member, "phone", "+8613900139000");
+  store.bindOAuth(owner, { provider: "qq", subject: "extra-qq" });
+  store.bindOAuth(owner, { provider: "mua", subject: "extra-mua" });
+  assert.deepEqual((await ownProfile(starter)).previewUnbindable, { email: true, phone: true, qq: true, mua: true });
+  assert.equal((await remove("preview/bindings/email", { Cookie: auth(memberToken) })).status, 409);
+  assert.equal((await remove("preview/bindings/mua", { ...headers, Origin: "https://different.example.test" })).status, 403);
+
+  for (const [channel, empty] of [["email", null], ["phone", null], ["qq", false], ["mua", false]]) {
+    const unbound = await remove("preview/bindings/" + channel, headers);
+    assert.equal(unbound.status, 200);
+    const data = await unbound.json();
+    assert.equal(data.bindings[channel], empty);
+    assert.equal(data.previewUnbindable[channel], false);
+  }
+  store.bindContact(owner, "email", "extra@example.test");
+  store.bindOAuth(owner, { provider: "mua", subject: "extra-mua" });
+  const pending = { channel: "phone", identifier: "+8613800138000" };
+  const challenge = await (await post("bindings/code/request", pending, headers)).json();
+  const reset = await remove("preview/bindings", headers);
+  assert.equal(reset.status, 200);
+  assert.deepEqual((await reset.json()).bindings, { email: null, phone: null, qq: false, mua: false });
+  assert.equal((await post("bindings/code/verify", { ...pending, challenge: challenge.challenge, code: challenge.previewCode }, headers)).status, 401);
+  assert.equal((await ownProfile(starter)).profile.nickname, "预览成员");
+  assert.deepEqual((await ownProfile(memberToken)).bindings, {
+    email: "p•••@example.test", phone: null, qq: false, mua: false,
+  });
+  const regular = await loginServer(t, { origin, legacyLogin: true });
+  const regularToken = regular.store.registerUsername({ username: "ordinary", nickname: "", hash: "unused" }, null, now, day);
+  const cookieHeader = { Cookie: "mianji_session=" + regularToken };
+  assert.equal((await regular.remove("preview/bindings", cookieHeader)).status, 404);
+  assert.equal((await regular.remove("preview/bindings/qq", cookieHeader)).status, 404);
+});

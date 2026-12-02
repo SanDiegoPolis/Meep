@@ -25,6 +25,12 @@ export function createVerification(delivery = {}, preview = false, clock = Date.
 
   return {
     enabled, preview,
+    resetPreviewRequests() {
+      if (!preview) return;
+      requests.clear();
+      budgets.clear();
+      sweepAt = 0;
+    },
     async send({ channel, identifier: input }, bindSession = null) {
       const identifier = validIdentifier(channel, input);
       const now = clock();

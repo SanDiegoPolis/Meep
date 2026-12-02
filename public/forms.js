@@ -227,7 +227,7 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
     }
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
-  const content = session.legacyLogin ? [accountBindings(data.bindings, session, muaEmail), form] : [form];
+  const content = session.legacyLogin ? [accountBindings(data.bindings, session, muaEmail, data.previewUnbindable), form] : [form];
   main.replaceChildren(header, ...content, account, calendar.dialog);
   if (onboarding) {
     const field = (name) => $("#profile-" + name, form)?.closest(".field");
@@ -363,7 +363,7 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
   }
 }
 
-function accountBindings(bindings, session, muaEmail) {
+function accountBindings(bindings, session, muaEmail, previewUnbindable) {
   const section = el("section", "panel account-bindings");
   section.innerHTML = `
     <div class="panel-heading"><h2>账号绑定</h2></div>
@@ -375,6 +375,12 @@ function accountBindings(bindings, session, muaEmail) {
   const container = $("#binding-form", section);
   const error = $(".binding-error", section);
   const canonical = location.origin === session.codeLogin.origin;
+  const previewControls = canonical && session.codeLogin.preview && Boolean(previewUnbindable);
+  if (previewControls) {
+    const reset = button("重置全部绑定", "button secondary small");
+    reset.addEventListener("click", () => confirmPreviewUnbind());
+    $(".panel-heading", section).append(reset);
+  }
   render();
   if (muaEmail) {
     const emailButton = $('button[data-binding-channel="email"]:not(:disabled)', grid);
@@ -393,6 +399,7 @@ function accountBindings(bindings, session, muaEmail) {
     const form = bindingCodeForm(channel, label, async (path, payload) => {
       const result = await api(path, "POST", payload);
       bindings = result.bindings;
+      previewUnbindable = result.previewUnbindable;
       render(channel);
       notify(label + "已绑定");
     });
@@ -415,7 +422,7 @@ function accountBindings(bindings, session, muaEmail) {
       info.append(el("strong", "", label), el("span", "hint", typeof value === "string" ? value
         : value ? "已绑定" : enabled ? "未绑定" : "暂未开通"));
       row.append(info);
-      if (value && focusChannel === channel) row.setAttribute("tabindex", "-1");
+      if (focusChannel === channel) row.setAttribute("tabindex", "-1");
       if (!value) {
         const bind = button("绑定" + label, "button secondary small");
         bind.disabled = !enabled;
@@ -440,10 +447,58 @@ function accountBindings(bindings, session, muaEmail) {
           }
         });
         row.append(bind);
+      } else if (previewControls) {
+        const unbind = button("解绑", "button secondary small");
+        unbind.setAttribute("aria-label", "解绑" + label);
+        unbind.disabled = !previewUnbindable[channel];
+        if (unbind.disabled) info.append(el("span", "hint", "初始登录方式"));
+        unbind.addEventListener("click", () => confirmPreviewUnbind(channel, label));
+        row.append(unbind);
       }
       grid.append(row);
       if (focusChannel === channel) row.focus({ preventScroll: true });
     }
+  }
+
+  function confirmPreviewUnbind(channel, label) {
+    const popup = el("dialog", "location-dialog");
+    const title = el("h2", "", channel ? "解绑" + label + "？" : "重置全部测试绑定？");
+    title.id = "preview-unbind-title";
+    popup.setAttribute("aria-labelledby", title.id);
+    const description = el("p", "", channel
+      ? "解绑后，可以重新测试这个登录方式的绑定流程。"
+      : "会清除本地预览里所有账号后加的登录绑定。你还可以用最初的登录方式进入原来的测试资料。");
+    const actions = el("div", "dialog-actions");
+    const cancel = button("取消");
+    const confirm = button(channel ? "确认解绑" : "确认重置", "button primary");
+    const failure = el("p", "error binding-error");
+    failure.setAttribute("role", "alert");
+    cancel.autofocus = true;
+    cancel.addEventListener("click", () => popup.close());
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = cancel.disabled = true;
+      failure.textContent = "";
+      try {
+        const path = "/api/preview/bindings" + (channel ? "/" + channel : "");
+        const result = await api(path, "DELETE");
+        bindings = result.bindings;
+        previewUnbindable = result.previewUnbindable;
+        popup.close();
+        render(channel);
+        notify(channel ? label + "已解绑" : "已重置全部测试绑定");
+      } catch (error) {
+        failure.textContent = error.message;
+        confirm.disabled = cancel.disabled = false;
+      }
+    });
+    popup.addEventListener("cancel", (event) => {
+      if (confirm.disabled) event.preventDefault();
+    });
+    popup.addEventListener("close", () => popup.remove(), { once: true });
+    actions.append(cancel, confirm);
+    popup.append(title, description, failure, actions);
+    document.body.append(popup);
+    popup.showModal();
   }
 }
 
