@@ -277,7 +277,7 @@ async function offerMuaEmailBinding() {
   const description = el("p", "hint", "验证后，你也可以用这个邮箱登录。");
   const actions = el("div", "dialog-actions");
   const skip = button("跳过");
-  const proceed = button("验证邮箱", "button primary");
+  const proceed = button("绑定邮箱", "button primary");
   skip.autofocus = true;
   skip.addEventListener("click", () => popup.close());
   proceed.addEventListener("click", () => popup.close("verify"));
