@@ -4,7 +4,9 @@ import { startProfileTour } from "./profile-tour.js";
 
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
-export function renderProfile(main, data, session, onSaved, { onboarding = false, onGuideEnd, muaEmail } = {}) {
+export function renderProfile(main, data, session, onSaved, {
+  onboarding = false, onGuideEnd, muaEmail, focusSchoolSuggestion = false, onSchoolSuggestion,
+} = {}) {
   const form = el("form");
   form.id = "profile-form";
   const { header, submit, errorLine } = saveHeader(form.id, "保存资料",
@@ -134,6 +136,9 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
       roleGroup.append(field);
     } else {
       field.append(header, input);
+      if (key === "school" && session.muaSchoolSuggestion && onSchoolSuggestion) {
+        field.append(schoolSuggestionField(input, session.muaSchoolSuggestion, onSchoolSuggestion));
+      }
       if (key === "bio") field.classList.add("field-wide");
       details.append(field);
     }
@@ -227,7 +232,9 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
     }
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
-  const content = session.legacyLogin ? [accountBindings(data.bindings, session, muaEmail, data.previewUnbindable), form] : [form];
+  const content = session.legacyLogin
+    ? [accountBindings(data.bindings, session, muaEmail, data.previewUnbindable, focusSchool), form]
+    : [form];
   main.replaceChildren(header, ...content, account, calendar.dialog);
   if (onboarding) {
     const field = (name) => $("#profile-" + name, form)?.closest(".field");
@@ -245,8 +252,17 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
         onGuideEnd?.();
       },
     });
+  } else if (focusSchoolSuggestion) {
+    focusSchool();
   }
   return () => guide?.dispose();
+
+  function focusSchool() {
+    const suggestion = $(".school-suggestion", details);
+    if (!suggestion?.isConnected) return;
+    suggestion.closest(".field").scrollIntoView({ block: "center" });
+    suggestion.focus({ preventScroll: true });
+  }
 
   function scheduleGroup(kind, label, city) {
     const node = el("div", "schedule-group");
@@ -363,7 +379,48 @@ export function renderProfile(main, data, session, onSaved, { onboarding = false
   }
 }
 
-function accountBindings(bindings, session, muaEmail, previewUnbindable) {
+function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
+  const note = el("div", "school-suggestion");
+  note.tabIndex = -1;
+  note.setAttribute("role", "group");
+  const recognized = "识别到你的邮箱是「***@" + domain + "」，对应「" + school + "」。";
+  const message = el("p", "", recognized + (current
+    ? "你目前填的是「" + current + "」，要换一下吗？"
+    : "要帮你填上吗？"));
+  message.id = "school-suggestion-message";
+  note.setAttribute("aria-labelledby", message.id);
+  input.setAttribute("aria-describedby", message.id);
+  const actions = el("div", "school-suggestion-actions");
+  const use = button(current ? "更换学校" : "用这所学校", "button primary small");
+  const skip = button(current ? "保留原学校" : "先不填", "button secondary small");
+  const error = el("p", "error");
+  error.setAttribute("role", "alert");
+  actions.append(use, skip);
+  note.append(message, actions, error);
+  use.addEventListener("click", () => void answer(true));
+  skip.addEventListener("click", () => void answer(false));
+  return note;
+
+  async function answer(accepted) {
+    use.disabled = skip.disabled = true;
+    error.textContent = "";
+    try {
+      const saved = await onAnswer(accepted, current);
+      if (saved) {
+        input.value = saved;
+        notify("学校已保存");
+      }
+      input.removeAttribute("aria-describedby");
+      note.remove();
+      input.focus({ preventScroll: true });
+    } catch (failure) {
+      error.textContent = failure.message;
+      use.disabled = skip.disabled = false;
+    }
+  }
+}
+
+function accountBindings(bindings, session, muaEmail, previewUnbindable, onEmailBound) {
   const section = el("section", "panel account-bindings");
   section.innerHTML = `
     <div class="panel-heading"><h2>账号绑定</h2></div>
@@ -402,6 +459,7 @@ function accountBindings(bindings, session, muaEmail, previewUnbindable) {
       previewUnbindable = result.previewUnbindable;
       render(channel);
       notify(label + "已绑定");
+      if (channel === "email" && prefill) onEmailBound?.();
     });
     container.append(form);
     const identifier = $('input[name="identifier"]', form);

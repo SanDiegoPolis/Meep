@@ -6,6 +6,7 @@ import { createAuthDelivery } from "../server/auth-delivery.js";
 import { loadCities } from "../server/cities.js";
 import { createProviders } from "../server/oauth.js";
 import { previewProviders } from "../server/demo.js";
+import { schoolForMuaEmail } from "../server/mua-schools.js";
 import { openStore } from "../server/store.js";
 
 async function loginServer(t, options) {
@@ -45,6 +46,81 @@ test("MUA reads the registered email only when the caller requests it", async ()
   const redirect = "https://map.example.test/auth/mua/callback";
   assert.equal((await mua.complete(redirect, "code")).email, undefined);
   assert.equal((await mua.complete(redirect, "code", null, { includeEmail: true })).email, "local@example.test");
+});
+
+test("MUA school matching accepts known campus domains and exact institution-code domains", () => {
+  const schools = {
+    "sjtu.edu.cn": "上海交通大学",
+    "mail.nwpu.edu.cn": "西北工业大学",
+    "csu.edu.cn": "中南大学",
+    "stu.xidian.edu.cn": "西安电子科技大学",
+    "nuaa.edu.cn": "南京航空航天大学",
+    "stu2021.jnu.edu.cn": "暨南大学",
+    "cauc.edu.cn": "中国民航大学",
+    "stu.cpu.edu.cn": "中国药科大学",
+    "cumt.edu.cn": "中国矿业大学",
+    "student.hcmus.edu.vn": "胡志明市国家大学自然科学大学",
+    "12606.mua": "重庆工贸职业技术学院",
+    "10337.mua": "浙江工业大学",
+    "13571.mua": "无锡太湖学院",
+    "11819.mua": "东莞理工学院",
+    "12958.mua": "清远职业技术学院",
+    "10319.mua": "南京师范大学",
+    "10001.mua": "北京大学",
+  };
+  for (const [domain, name] of Object.entries(schools)) {
+    assert.deepEqual(schoolForMuaEmail(" Preview@" + domain.toUpperCase() + " "), { school: name, domain });
+  }
+  for (const domain of ["qq.com", "bad-sjtu.edu.cn", "sjtu.edu.cn.example.test", "x.10337.mua",
+    "10337.mua.example.test", "010337.mua", "00000.mua", "example.edu.cn"]) {
+    assert.equal(schoolForMuaEmail("10337@" + domain), null);
+  }
+  assert.equal(schoolForMuaEmail(null), null);
+});
+
+test("MUA sign-in and binding suggest a school without writing it before confirmation", async (t) => {
+  const origin = "http://127.0.0.1:4181";
+  const { get, post, put, session } = await loginServer(t, { origin, legacyLogin: true, providers: previewProviders(origin) });
+  async function authorize(code, member) {
+    const start = member ? await post("bindings/mua/start", {}, { Cookie: member }) : await get("/auth/mua/start");
+    const url = new URL(member ? (await start.json()).url : start.headers.get("location"));
+    const cookies = cookie(start) + (member ? "; " + member : "");
+    return get("/auth/mua/callback?state=" + url.searchParams.get("state") + "&code=" + code, cookies);
+  }
+  const profile = async (member) => (await (await get("/api/profile", member)).json()).profile;
+  const answer = (member, accepted, current) => post("profile/school-suggestion", { accepted, current }, { Cookie: member });
+
+  const first = cookie(await authorize("a"));
+  assert.deepEqual((await session(first)).muaSchoolSuggestion, { school: "上海交通大学", domain: "sjtu.edu.cn", current: "" });
+  assert.equal((await profile(first)).school, "");
+  assert.equal((await answer(first, false, "")).status, 200);
+  assert.equal((await session(first)).muaSchoolSuggestion, null);
+  assert.equal((await profile(first)).school, "");
+
+  const second = cookie(await authorize("a"));
+  assert.equal((await answer(second, true, "")).status, 200);
+  assert.equal((await profile(second)).school, "上海交通大学");
+  assert.equal((await session(cookie(await authorize("a")))).muaSchoolSuggestion, null);
+  const overseas = cookie(await authorize("c"));
+  assert.deepEqual((await session(overseas)).muaSchoolSuggestion, {
+    school: "胡志明市国家大学自然科学大学", domain: "student.hcmus.edu.vn", current: "",
+  });
+
+  const member = cookie(await post("register/password", { username: "本地成员", password: "Test-Password-927" }));
+  const previous = { school: "原学校", nickname: "保留的昵称", bio: "保留的资料", status: "hidden", rules: [] };
+  assert.equal((await put("profile", previous, { Cookie: member })).status, 200);
+  assert.equal((await authorize("b", member)).headers.get("location"), "/?binding=ok#profile");
+  assert.deepEqual((await session(member)).muaSchoolSuggestion, { school: "浙江工业大学", domain: "10337.mua", current: "原学校" });
+  assert.equal((await profile(member)).school, "原学校");
+  assert.equal((await put("profile", { ...previous, school: "另一窗口修改的学校" }, { Cookie: member })).status, 200);
+  assert.equal((await answer(member, true, "原学校")).status, 409);
+  assert.equal((await profile(member)).school, "另一窗口修改的学校");
+  assert.equal((await answer(member, true, "另一窗口修改的学校")).status, 200);
+  const saved = await profile(member);
+  assert.equal(saved.school, "浙江工业大学");
+  assert.equal(saved.nickname, previous.nickname);
+  assert.equal(saved.bio, previous.bio);
+  assert.equal((await session(member)).muaSchoolSuggestion, null);
 });
 
 test("Loopback delivery testing uses the configured sender without exposing the code", async (t) => {
@@ -378,7 +454,7 @@ test("MUA email is optional and a verified email already owned by another accoun
 
   const current = cookie(await verify("login/code", { channel: "phone", identifier: "13800138000" }));
   const currentId = (await session(current)).viewer.id;
-  const otherEmail = { channel: "email", identifier: "mua-b@example.test" };
+  const otherEmail = { channel: "email", identifier: "preview@student.hcmus.edu.vn" };
   const other = cookie(await verify("login/code", otherEmail));
   const otherId = (await session(other)).viewer.id;
   const claim = async (member) => (await post(claimPath, {}, { Cookie: member })).json();
@@ -387,7 +463,7 @@ test("MUA email is optional and a verified email already owned by another accoun
   assert.equal((await profile(current)).bindings.email, null);
   assert.equal((await claim(other)).email, null);
   const { email } = await claim(current);
-  assert.equal(email, "mua-a@example.test");
+  assert.equal(email, "preview@sjtu.edu.cn");
   assert.equal((await claim(current)).email, null);
   assert.equal((await profile(current)).bindings.email, null);
   assert.equal((await verify("bindings/code", { channel: "email", identifier: email }, current)).status, 200);
@@ -395,16 +471,16 @@ test("MUA email is optional and a verified email already owned by another accoun
 
   const target = cookie(await verify("login/code", { channel: "phone", identifier: "13900139000" }));
   const targetId = (await session(target)).viewer.id;
-  const standalone = cookie(await authorize("b"));
+  const standalone = cookie(await authorize("c"));
   assert.notEqual((await session(standalone)).viewer.id, targetId);
-  assert.equal((await authorize("b", target)).headers.get("location"), "/?binding=merge#profile");
+  assert.equal((await authorize("c", target)).headers.get("location"), "/?binding=merge#profile");
   assert.equal((await profile(target)).bindings.mua, false);
   const preview = await (await get("/api/bindings/merge", target)).json();
   assert.equal((await post("bindings/merge", { choice: "current", revision: preview.revision }, { Cookie: target })).status, 200);
   assert.equal((await claim(target)).email, otherEmail.identifier);
   assert.equal((await verify("bindings/code", otherEmail, target)).status, 409);
   assert.equal((await profile(target)).bindings.email, null);
-  assert.equal((await session(cookie(await authorize("b")))).viewer.id, targetId);
+  assert.equal((await session(cookie(await authorize("c")))).viewer.id, targetId);
   assert.equal((await session(cookie(await verify("login/code", otherEmail)))).viewer.id, otherId);
 });
 
@@ -432,7 +508,7 @@ test("Direct MUA sign-in offers a deliverable email once and leaves virtual MUA 
   const profile = await (await get("/api/profile", member)).json();
   assert.equal(profile.bindings.email, null);
   const { email } = await (await post(claimPath, {}, headers)).json();
-  assert.equal(email, "mua-a@example.test");
+  assert.equal(email, "preview@sjtu.edu.cn");
   assert.deepEqual(await (await post(claimPath, {}, headers)).json(), { email: null });
 
   const emailInput = { channel: "email", identifier: email };
