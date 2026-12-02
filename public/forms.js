@@ -380,7 +380,7 @@ function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
   note.setAttribute("role", "group");
   const recognized = "识别到你的邮箱是「***@" + domain + "」，对应「" + school + "」。";
   const message = el("p", "", recognized + (current
-    ? "你目前填的是「" + current + "」，要换一下吗？"
+    ? "你目前填的是「" + current + "」，要更换学校吗？"
     : "要帮你填上吗？"));
   message.id = "school-suggestion-message";
   note.setAttribute("aria-labelledby", message.id);
