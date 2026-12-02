@@ -11,6 +11,7 @@ let map;
 let disposeProfile;
 let renderId = 0;
 let onboarding = false;
+let waitingForAnnouncement = false;
 
 window.addEventListener("hashchange", () => {
   if (session && location.hash !== "#main") void renderPage();
@@ -26,9 +27,25 @@ async function boot() {
     if (session.muaSchoolSuggestion && (!location.hash || location.hash === "#map")) {
       history.replaceState(null, "", location.pathname + location.search + "#profile");
     }
-    await renderPage({ focusSchoolSuggestion: true });
+    const auth = new URLSearchParams(location.search);
+    const binding = auth.get("binding");
+    const announcementFirst = Boolean(session.viewer && (
+      session.muaSchoolSuggestion || binding === "email" || binding === "merge" || auth.get("login") === "mua-email"
+    ));
+    waitingForAnnouncement = announcementFirst;
+    await renderPage();
+    if (announcementFirst) {
+      await checkReleaseAnnouncement();
+      waitingForAnnouncement = false;
+      if (session.muaSchoolSuggestion && location.hash === "#profile") {
+        await renderPage({ focusSchoolSuggestion: true });
+      }
+    }
     await showAuthResult();
-    if (!$(".school-suggestion", main)) showStartupNotices();
+    if (!$(".school-suggestion", main)) {
+      if (announcementFirst) showLocationPrompt();
+      else showStartupNotices();
+    }
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
@@ -48,7 +65,7 @@ async function checkReleaseAnnouncement() {
   }
   try {
     const { release } = await api("/api/releases/announcement", "POST");
-    if (release && session.viewer?.id === accountId) showReleaseAnnouncement(release);
+    if (release && session.viewer?.id === accountId) await showReleaseAnnouncement(release);
   } catch {
     // A temporary announcement failure should not interrupt the rest of the site.
   }
@@ -78,9 +95,14 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   dismiss.addEventListener("click", () => popup.close());
   actions.append(details, dismiss);
   popup.append(actions);
-  popup.addEventListener("close", () => popup.remove(), { once: true });
-  document.body.append(popup);
-  popup.showModal();
+  return new Promise((resolve) => {
+    popup.addEventListener("close", () => {
+      popup.remove();
+      resolve();
+    }, { once: true });
+    document.body.append(popup);
+    popup.showModal();
+  });
 }
 
 async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
@@ -123,11 +145,12 @@ async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
       onboarding,
       muaEmail,
       focusSchoolSuggestion,
+      schoolSuggestion: waitingForAnnouncement ? null : session.muaSchoolSuggestion,
       async onSchoolSuggestion(accepted, current) {
         const result = await api("/api/profile/school-suggestion", "POST", { accepted, current });
         if (viewer === session.viewer) {
           session.muaSchoolSuggestion = null;
-          showStartupNotices();
+          showLocationPrompt();
         }
         return result.school;
       },

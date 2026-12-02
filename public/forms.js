@@ -5,7 +5,7 @@ import { startProfileTour } from "./profile-tour.js";
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
 export function renderProfile(main, data, session, onSaved, {
-  onboarding = false, onGuideEnd, muaEmail, focusSchoolSuggestion = false, onSchoolSuggestion,
+  onboarding = false, onGuideEnd, muaEmail, focusSchoolSuggestion = false, schoolSuggestion, onSchoolSuggestion,
 } = {}) {
   const form = el("form");
   form.id = "profile-form";
@@ -136,8 +136,8 @@ export function renderProfile(main, data, session, onSaved, {
       roleGroup.append(field);
     } else {
       field.append(header, input);
-      if (key === "school" && session.muaSchoolSuggestion && onSchoolSuggestion) {
-        field.append(schoolSuggestionField(input, session.muaSchoolSuggestion, onSchoolSuggestion));
+      if (key === "school" && schoolSuggestion && onSchoolSuggestion) {
+        field.append(schoolSuggestionField(input, schoolSuggestion, onSchoolSuggestion));
       }
       if (key === "bio") field.classList.add("field-wide");
       details.append(field);
