@@ -18,8 +18,8 @@ export function createRequestHandler({
   const local = appUrl.protocol === "http:" && appUrl.hostname === "127.0.0.1";
   const localPreview = local && preview;
   const localLiveTest = local && liveTest && !localPreview;
-  const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
-    && !demo && !preview && !liveTest;
+  const usernameLogin = !demo && !liveTest
+    && (preview ? localPreview : secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname));
   const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
   const mergeEnabled = { ...verification.enabled, qq: Boolean(providers.qq), mua: Boolean(providers.mua) };
   const pendingMuaEmails = new Map();

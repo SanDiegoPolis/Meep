@@ -215,6 +215,31 @@ test("Loopback delivery testing uses the configured sender without exposing the 
   assert.equal(sent.length, 1);
 });
 
+test("Local auth preview offers self-registration alongside all four simulated login methods", async (t) => {
+  const origin = "http://127.0.0.1:4224";
+  const { post, session } = await loginServer(t, { origin, preview: true, providers: previewProviders(origin) });
+  const guest = await session();
+  assert.equal(guest.usernameLoginOrigin, origin);
+  assert.deepEqual(guest.providers, { qq: true, mua: true });
+  assert.equal(guest.codeLogin.preview, true);
+  assert.equal(guest.codeLogin.email, true);
+  assert.equal(guest.codeLogin.phone, true);
+
+  const credentials = { username: "预览成员", password: "preview-example-password" };
+  const registration = await post("register/password", credentials);
+  assert.equal(registration.status, 201);
+  const registeredCookie = cookie(registration);
+  assert.match(registeredCookie, /^mianji_session_preview_4224=/);
+  const { viewer } = await session(registeredCookie);
+  assert.equal(viewer.nickname, credentials.username);
+
+  assert.equal((await post("logout", {}, { Cookie: registeredCookie })).status, 200);
+  assert.equal((await session(registeredCookie)).viewer, null);
+  const login = await post("login/password", credentials);
+  assert.equal(login.status, 200);
+  assert.equal((await session(cookie(login))).viewer.id, viewer.id);
+});
+
 test("Separate email and phone verification register accounts and sign back into each original account", async (t) => {
   let now = Date.now();
   const { session, post } = await loginServer(t, {
