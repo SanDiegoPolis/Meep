@@ -293,9 +293,10 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     return token;
   }
 
-  function signIn(identity, observation, now, day, previousToken) {
+  function signInWithStatus(identity, observation, now, day, previousToken) {
     return transaction(() => {
       let user = accountForIdentity(identity.provider, identity.subject);
+      const newMember = !user;
       if (identity.provider === "password") {
         const credential = db.prepare(`
           SELECT hash FROM password_credentials JOIN accounts ON accounts.id = user_id
@@ -310,7 +311,7 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
         user = accountForIdentity(identity.provider, identity.subject);
       }
       const avatar = user.provider === identity.provider ? identity.avatar : null;
-      return recordSignIn(user, avatar, observation, now, day, previousToken);
+      return { token: recordSignIn(user, avatar, observation, now, day, previousToken), newMember };
     });
   }
 
@@ -332,16 +333,18 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     });
   }
 
-  function signInVerified(identifier, observation, now, day, previousToken) {
+  function signInVerifiedWithStatus(identifier, observation, now, day, previousToken) {
     return transaction(() => {
       const existing = verifiedIdentifier.get(identifier);
       let id = existing?.user_id ?? passwordCredential.get(identifier)?.user_id;
-      if (!id) {
+      const newMember = !id;
+      if (newMember) {
         id = randomUUID();
         insertAccount.run(id, "verified", id, null, JSON.stringify(initialProfile()), null);
       }
       if (!existing) insertVerified.run(identifier, id);
-      return recordSignIn(account(accountById.get(id)), null, observation, now, day, previousToken);
+      const token = recordSignIn(account(accountById.get(id)), null, observation, now, day, previousToken);
+      return { token, newMember };
     });
   }
 
@@ -350,9 +353,11 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     claimReleaseAnnouncement(sessionHash, tag, now) {
       return claimRelease.run(tag, sessionHash, now).changes === 1;
     },
-    signIn,
+    signIn: (...args) => signInWithStatus(...args).token,
+    signInWithStatus,
     registerUsername,
-    signInVerified,
+    signInVerified: (...args) => signInVerifiedWithStatus(...args).token,
+    signInVerifiedWithStatus,
     bindings,
     oauthSubject,
     bindContact(user, channel, identifier, { sessionHash, now, admins }) {

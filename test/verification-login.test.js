@@ -240,6 +240,7 @@ test("Separate email and phone verification register accounts and sign back into
     assert.equal((await post("login/code/verify", { ...verification, code: wrongCode })).status, 401);
     const login = await post("login/code/verify", verification);
     assert.equal(login.status, 200);
+    assert.deepEqual(await login.json(), { ok: true, newMember: true });
     const memberCookie = cookie(login);
     assert.match(memberCookie, /^mianji_session_preview_4180=/);
     const { viewer } = await session(memberCookie);
@@ -257,6 +258,7 @@ test("Separate email and phone verification register accounts and sign back into
       ...first, challenge: nextCode.challenge, code: nextCode.previewCode,
     });
     assert.equal(again.status, 200);
+    assert.deepEqual(await again.json(), { ok: true, newMember: false });
     assert.equal((await session(cookie(again))).viewer.id, viewer.id);
   }
   assert.notEqual(ids[0], ids[1]);
@@ -657,7 +659,7 @@ test("Direct MUA sign-in offers a deliverable email once and leaves virtual MUA 
   }
 
   const signInA = await signIn("a");
-  assert.equal(signInA.headers.get("location"), "/?login=mua-email#profile");
+  assert.equal(signInA.headers.get("location"), "/?login=mua-email&welcome=1#profile");
   const member = cookie(signInA);
   const headers = { Cookie: member };
   const id = (await session(member)).viewer.id;
@@ -677,6 +679,6 @@ test("Direct MUA sign-in offers a deliverable email once and leaves virtual MUA 
   assert.equal((await session(cookie(returning))).viewer.id, id);
 
   const virtual = await signIn("b");
-  assert.equal(virtual.headers.get("location"), "/");
+  assert.equal(virtual.headers.get("location"), "/?welcome=1#profile");
   assert.deepEqual(await (await post(claimPath, {}, { Cookie: cookie(virtual) })).json(), { email: null });
 });
