@@ -97,6 +97,20 @@ function mountUsernameLogin(actions, origin, onLogin, onTabSelected) {
   register.addEventListener("click", () => selectTab(true));
   setMode(false, false);
 
+  form.addEventListener("invalid", (event) => {
+    if (!signingUp) return;
+    event.preventDefault();
+    const input = event.target;
+    if (input !== $("input:invalid", form)) return;
+    const requiredMessages = {
+      username: "请输入用户名。",
+      password: "请输入密码。",
+      confirmation: "请再次输入密码。",
+    };
+    error.textContent = input.validity.tooShort ? "密码至少需要 8 个字符。" : requiredMessages[input.name];
+    input.focus();
+  }, true);
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
