@@ -180,6 +180,17 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
       WHERE user_id = ? AND (instr(identifier, '@') > 0 OR substr(identifier, 1, 1) = '+')
   `);
 
+  const extraPreviewContact = `
+    NOT EXISTS (SELECT 1 FROM password_identifiers p WHERE p.identifier = v.identifier AND p.user_id = v.user_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM accounts a WHERE a.id = v.user_id AND a.provider = 'verified'
+        AND v.rowid = (SELECT MIN(rowid) FROM verified_identifiers WHERE user_id = a.id)
+    )
+  `;
+  const previewContacts = db.prepare(`
+    SELECT v.identifier FROM verified_identifiers v WHERE v.user_id = ? AND ${extraPreviewContact}
+  `);
+
   function oauthSubject(user, provider) {
     return user.provider === provider ? user.subject : linkedSubject.get(user.id, provider)?.subject;
   }
@@ -192,6 +203,16 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
       else result.phone ??= "••••" + identifier.slice(-4);
     }
     return result;
+  }
+
+  function previewUnbindable(user) {
+    const verified = previewContacts.all(user.id);
+    return {
+      email: verified.some(({ identifier }) => identifier.includes("@")),
+      phone: verified.some(({ identifier }) => identifier.startsWith("+")),
+      qq: Boolean(linkedSubject.get(user.id, "qq")),
+      mua: Boolean(linkedSubject.get(user.id, "mua")),
+    };
   }
 
   function accountForIdentity(provider, subject) {
@@ -355,6 +376,30 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     signInVerified,
     bindings,
     oauthSubject,
+    previewUnbindable,
+    unbindPreview(user, channel, sessionHash) {
+      transaction(() => {
+        if (!previewUnbindable(user)[channel]) throw new HttpError(409, "当前没有可解绑的测试绑定。");
+        if (channel === "qq" || channel === "mua") {
+          db.prepare("DELETE FROM linked_oauth WHERE user_id = ? AND provider = ?").run(user.id, channel);
+          db.prepare("DELETE FROM oauth_states WHERE bind_session_hash = ? AND provider = ?").run(sessionHash, channel);
+          db.prepare("DELETE FROM oauth_account_merges WHERE session_hash = ?").run(sessionHash);
+        } else {
+          db.prepare(`
+            DELETE FROM verified_identifiers AS v
+            WHERE v.user_id = ? AND (instr(v.identifier, '@') > 0) = ? AND ${extraPreviewContact}
+          `).run(user.id, Number(channel === "email"));
+        }
+      });
+    },
+    resetPreviewBindings() {
+      transaction(() => db.exec(`
+        DELETE FROM linked_oauth;
+        DELETE FROM verified_identifiers AS v WHERE ${extraPreviewContact};
+        DELETE FROM oauth_states WHERE bind_session_hash IS NOT NULL;
+        DELETE FROM oauth_account_merges;
+      `));
+    },
     bindContact(user, channel, identifier, { sessionHash, now, admins }) {
       return transaction(() => {
         clearAccountMerge.get(sessionHash);
@@ -416,8 +461,9 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
           SELECT ?, release_tag FROM release_announcements WHERE user_id = ?
         `).run(current.id, source.id);
         if (identifier) {
-          db.prepare("UPDATE verified_identifiers SET user_id = ? WHERE identifier = ? AND user_id = ?")
-            .run(current.id, identifier, source.id);
+          // Keep the destination's original verified sign-in first for preview unbinding.
+          db.prepare("DELETE FROM verified_identifiers WHERE identifier = ? AND user_id = ?").run(identifier, source.id);
+          insertVerified.run(identifier, current.id);
         } else {
           db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(source.provider, source.subject, current.id);
         }

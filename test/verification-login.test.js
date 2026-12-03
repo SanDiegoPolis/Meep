@@ -191,6 +191,55 @@ test("Loopback port 4207 verifies the code sent through Tencent SES without retu
   assert.ok((await session(cookie(signIn))).viewer);
 });
 
+test("Opt-in loopback email delivery binds and logs in to an existing username account", async (t) => {
+  const origin = "http://127.0.0.1:4206";
+  const sent = [];
+  let now = Date.now();
+  const delivery = createAuthDelivery(sesConfig, async (url, options) => {
+    assert.equal(url, "https://ses.tencentcloudapi.com/");
+    sent.push(JSON.parse(options.body));
+    return Response.json({ Response: { MessageId: "accepted" } });
+  }, () => now);
+  delivery.phone = async () => assert.fail("The loopback email switch enabled SMS.");
+  const { session, post } = await loginServer(t, {
+    origin, legacyLogin: true, localEmailVerification: true, delivery, clock: () => now,
+  });
+  const available = await session();
+  assert.equal(available.usernameLoginOrigin, origin);
+  assert.deepEqual(available.codeLogin, { email: true, phone: false, preview: false, liveTest: false, origin });
+  const registered = await post("register/password", { username: "邮箱测试", password: "Test-password-902" });
+  assert.equal(registered.status, 201);
+  const member = cookie(registered);
+  assert.match(member, /^mianji_session=/);
+  const user = (await session(member)).viewer;
+  const headers = { Cookie: member };
+  const email = { channel: "email", identifier: "existing-member@example.test" };
+  const first = await post("bindings/code/request", email, headers);
+  assert.equal(first.status, 200);
+  const binding = await first.json();
+  assert.equal(binding.previewCode, undefined);
+  const { code: bindingCode } = JSON.parse(sent[0].Template.TemplateData);
+  const proof = { ...email, challenge: binding.challenge, code: bindingCode };
+  assert.equal((await post("login/code/verify", proof)).status, 401);
+  const bound = await post("bindings/code/verify", proof, headers);
+  assert.equal((await bound.json()).bindings.email, "e•••@example.test");
+  assert.equal((await post("logout", {}, headers)).status, 200);
+
+  now += 60_000;
+  const next = await post("login/code/request", email);
+  assert.equal(next.status, 200);
+  const { challenge } = await next.json();
+  const { code } = JSON.parse(sent[1].Template.TemplateData);
+  const returned = await post("login/code/verify", { ...email, challenge, code });
+  assert.equal(returned.status, 200);
+  assert.equal((await session(cookie(returned))).viewer.id, user.id);
+
+  const otherHost = await loginServer(t, {
+    origin: "http://map.example.test", legacyLogin: true, localEmailVerification: true, delivery,
+  });
+  assert.equal((await otherHost.session()).codeLogin.email, false);
+});
+
 test("Loopback delivery testing uses the configured sender without exposing the code", async (t) => {
   const sent = [];
   const origin = "http://127.0.0.1:4180";
@@ -704,4 +753,83 @@ test("Direct MUA sign-in offers a deliverable email once and leaves virtual MUA 
   const virtual = await signIn("b");
   assert.equal(virtual.headers.get("location"), "/");
   assert.deepEqual(await (await post(claimPath, {}, { Cookie: cookie(virtual) })).json(), { email: null });
+});
+
+test("Preview bindings can be removed by channel or reset while keeping original sign-ins", async (t) => {
+  const origin = "http://127.0.0.1:4181";
+  const { store, get, post, remove } = await loginServer(t, { origin, preview: true });
+  const now = Date.now();
+  const day = "2026-12-02";
+  const starter = store.registerUsername({ username: "preview", nickname: "预览成员", hash: "unused" }, null, now, day);
+  const owner = store.getSession(starter, now).account;
+  const primaryEmail = "primary@example.test";
+  const olderPhone = "+8613900139000";
+  store.signInVerified(olderPhone, null, now, day);
+  const memberToken = store.signInVerified(primaryEmail, null, now, day);
+  const member = store.getSession(memberToken, now);
+  const auth = (token) => "mianji_session_preview_4181=" + token;
+  const headers = { Cookie: auth(starter) };
+  const ownProfile = async (token) => (await get("/api/profile", auth(token))).json();
+
+  const admins = new Set();
+  const ownerProof = { sessionHash: store.getSession(starter, now).session.token_hash, now, admins };
+  const memberProof = { sessionHash: member.session.token_hash, now, admins };
+  assert.equal(store.bindContact(owner, "email", "extra@example.test", ownerProof), "ok");
+  assert.equal(store.bindContact(owner, "phone", "+8613800138000", ownerProof), "ok");
+  assert.equal(store.bindContact(member.account, "phone", olderPhone, memberProof), "merge");
+  const { revision } = store.pendingAccountMerge(memberProof.sessionHash, now, admins);
+  store.mergeAccount(memberProof.sessionHash, "current", revision, now, admins);
+  assert.deepEqual((await ownProfile(memberToken)).previewUnbindable, { email: false, phone: true, qq: false, mua: false });
+  store.bindOAuth(owner, { provider: "qq", subject: "extra-qq" });
+  store.bindOAuth(owner, { provider: "mua", subject: "extra-mua" });
+  assert.deepEqual((await ownProfile(starter)).previewUnbindable, { email: true, phone: true, qq: true, mua: true });
+  assert.equal((await remove("preview/bindings/email", { Cookie: auth(memberToken) })).status, 409);
+  assert.equal((await remove("preview/bindings/mua", { ...headers, Origin: "https://different.example.test" })).status, 403);
+
+  for (const [channel, empty] of [["email", null], ["phone", null], ["qq", false], ["mua", false]]) {
+    const unbound = await remove("preview/bindings/" + channel, headers);
+    assert.equal(unbound.status, 200);
+    const data = await unbound.json();
+    assert.equal(data.bindings[channel], empty);
+    assert.equal(data.previewUnbindable[channel], false);
+  }
+  assert.equal(store.bindContact(owner, "email", "extra@example.test", ownerProof), "ok");
+  store.bindOAuth(owner, { provider: "mua", subject: "extra-mua" });
+  const pending = { channel: "phone", identifier: "+8613800138000" };
+  const challenge = await (await post("bindings/code/request", pending, headers)).json();
+  const reset = await remove("preview/bindings", headers);
+  assert.equal(reset.status, 200);
+  assert.deepEqual((await reset.json()).bindings, { email: null, phone: null, qq: false, mua: false });
+  assert.equal((await post("bindings/code/verify", { ...pending, challenge: challenge.challenge, code: challenge.previewCode }, headers)).status, 401);
+  assert.equal((await ownProfile(starter)).profile.nickname, "预览成员");
+  assert.deepEqual((await ownProfile(memberToken)).bindings, {
+    email: "p•••@example.test", phone: null, qq: false, mua: false,
+  });
+  const regular = await loginServer(t, { origin, legacyLogin: true });
+  const regularToken = regular.store.registerUsername({ username: "ordinary", nickname: "", hash: "unused" }, null, now, day);
+  const cookieHeader = { Cookie: "mianji_session=" + regularToken };
+  assert.equal((await regular.remove("preview/bindings", cookieHeader)).status, 404);
+  assert.equal((await regular.remove("preview/bindings/qq", cookieHeader)).status, 404);
+});
+
+test("Resetting the whole site requires an explicitly enabled loopback preview", async (t) => {
+  const origin = "http://127.0.0.1:4181";
+  let resets = 0;
+  const resetPreviewData = () => { resets++; };
+  const live = await loginServer(t, { origin: "https://map.example.test", preview: true, resetPreviewData });
+  const ordinary = await loginServer(t, { origin, preview: true });
+  const preview = await loginServer(t, { origin, preview: true, resetPreviewData });
+  assert.equal((await live.session()).previewSiteReset, undefined);
+  assert.equal((await ordinary.session()).previewSiteReset, undefined);
+  assert.equal((await preview.session()).previewSiteReset, true);
+  assert.equal((await live.remove("preview/site-data")).status, 404);
+  assert.equal((await ordinary.remove("preview/site-data")).status, 404);
+  assert.equal((await preview.remove("preview/site-data", { Origin: "https://other.example.test" })).status, 403);
+  assert.equal(resets, 0);
+  const response = await preview.remove("preview/site-data");
+  assert.equal(response.status, 200);
+  assert.equal(resets, 1);
+  const cookies = response.headers.getSetCookie();
+  assert.equal(cookies.length, 2);
+  assert.ok(cookies.every((value) => value.includes("Max-Age=0")));
 });

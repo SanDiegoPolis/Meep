@@ -28,6 +28,8 @@ if ((url.protocol !== "https:" && !(local && url.protocol === "http:"))
 
 const legacyLogin = preview || liveTest || (!demo && process.env.ENABLE_LEGACY_LOGIN === "1");
 const delivery = legacyLogin && !preview ? createAuthDelivery(process.env) : {};
+const localEmailVerification = !localMode && host === "127.0.0.1" && local
+  && process.env.LOCAL_EMAIL_VERIFICATION === "1";
 if (liveTest && !delivery.email && !delivery.phone) {
   console.error("请在 .env.auth-test 中填好至少一个发送渠道的配置，再启动本机实测。");
   process.exit(1);
@@ -39,7 +41,7 @@ if (!localMode) mkdirSync(dirname(file), { recursive: true });
 const store = openStore(file, cities.get);
 if (demo) seedDemo(store);
 const server = createApp({
-  store, cities, demo, preview, liveTest, legacyLogin, origin: url.origin,
+  store, cities, demo, preview, liveTest, legacyLogin, localEmailVerification, origin: url.origin,
   latestRelease: createReleaseFeed(),
   timeZone: process.env.SITE_TIME_ZONE || "Asia/Shanghai",
   providers: preview ? previewProviders(url.origin) : localMode ? {} : createProviders(process.env),

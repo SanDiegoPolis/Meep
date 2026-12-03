@@ -9,7 +9,8 @@ import { createVerification } from "./verification.js";
 
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
-  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest, clock = Date.now, latestRelease,
+  preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest,
+  localEmailVerification = false, resetPreviewData, clock = Date.now, latestRelease,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -17,10 +18,13 @@ export function createRequestHandler({
   const appUrl = new URL(origin);
   const local = appUrl.protocol === "http:" && appUrl.hostname === "127.0.0.1";
   const localPreview = local && preview;
+  const canResetPreview = localPreview && typeof resetPreviewData === "function";
   const localLiveTest = local && liveTest && !localPreview;
   const usernameLogin = !demo && !liveTest
     && (preview ? localPreview : secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname));
-  const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
+  const allowLocalEmail = local && usernameLogin && localEmailVerification;
+  const allowedDelivery = secure || localLiveTest ? delivery : { email: allowLocalEmail ? delivery?.email : undefined };
+  const verification = createVerification(legacyLogin ? allowedDelivery : {}, localPreview, clock);
   const mergeEnabled = { ...verification.enabled, qq: Boolean(providers.qq), mua: Boolean(providers.mua) };
   const pendingMuaEmails = new Map();
   const muaSchoolSuggestions = new Map();
@@ -60,6 +64,12 @@ export function createRequestHandler({
 
       if (path.startsWith("/api/") && method !== "GET" && req.headers.origin !== origin) {
         throw new HttpError(403, "请从本站页面提交请求。");
+      }
+      if (method === "DELETE" && path === "/api/preview/site-data") {
+        if (!canResetPreview) throw new HttpError(404, "此功能仅在本机测试版中可用。");
+        await resetPreviewData();
+        res.setHeader("Set-Cookie", [cookie(sessionCookie, "", 0), cookie(oauthCookie, "", 0)]);
+        return json(res, { ok: true });
       }
       if (demo && method === "POST" && path === "/api/demo") {
         const { account } = await body(req);
@@ -128,6 +138,7 @@ export function createRequestHandler({
         const muaSchoolSuggestion = await schoolSuggestion(context, now);
         return json(res, {
           demo, legacyLogin,
+          ...(canResetPreview ? { previewSiteReset: true } : {}),
           providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
           qqAvatar: Boolean(providers.qq) && !localPreview,
           usernameLoginOrigin: usernameLogin ? origin : null,
@@ -165,6 +176,22 @@ export function createRequestHandler({
         if (!providers.qq) throw new HttpError(503, "本站还未启用 QQ 授权。");
         return json(res, { url: await startOAuth(req, res, "qq", now, { avatarSession: context.session.token_hash }) });
       }
+      const previewBinding = /^\/api\/preview\/bindings(?:\/(email|phone|qq|mua))?$/.exec(path);
+      if (method === "DELETE" && previewBinding) {
+        if (!localPreview || !legacyLogin) throw new HttpError(404, "此功能仅在本机预览中可用。");
+        const channel = previewBinding[1];
+        if (channel) {
+          await store.unbindPreview(account, channel, context.session.token_hash);
+          pendingMuaEmails.delete(context.session.token_hash);
+          if (channel === "mua") muaSchoolSuggestions.delete(context.session.token_hash);
+        } else {
+          await store.resetPreviewBindings();
+          pendingMuaEmails.clear();
+          muaSchoolSuggestions.clear();
+          verification.resetPreviewRequests();
+        }
+        return json(res, await ownBindings(account));
+      }
       if (method === "POST" && path === "/api/bindings/mua/email/claim") {
         if (!legacyLogin) throw new HttpError(404, "账号绑定暂未启用。");
         if (secure && req.headers["x-forwarded-proto"] !== "https") {
@@ -201,7 +228,7 @@ export function createRequestHandler({
         const status = await store.bindContact(current.account, payload.channel, identifier, {
           sessionHash: bindSession, now: clock(), admins,
         });
-        return json(res, status === "merge" ? { merge: true } : { bindings: await store.bindings(current.account) });
+        return json(res, status === "merge" ? { merge: true } : await ownBindings(current.account));
       }
       if (path === "/api/bindings/merge" && ["GET", "POST", "DELETE"].includes(method)) {
         if (!legacyLogin) throw new HttpError(404, "账号绑定暂未启用。");
@@ -425,6 +452,11 @@ export function createRequestHandler({
     };
   }
 
+  async function ownBindings(account, bindings) {
+    const values = bindings ?? await store.bindings(account);
+    return localPreview ? { bindings: values, previewUnbindable: await store.previewUnbindable(account) } : { bindings: values };
+  }
+
   async function ownProfile(account, day, now) {
     const override = activeOverride(account, now, cities.get);
     return {
@@ -438,7 +470,7 @@ export function createRequestHandler({
           ? { ...rule, city: cities.get(rule.city) } : rule),
       },
       accountKey: accountKey(account),
-      bindings: await store.bindings(account),
+      ...await ownBindings(account),
       avatar: account.display_avatar,
       current: displayedCity(account, day, now),
       override: override ? { city: cities.get(override.city), expiresAt: override.expiresAt } : null,
