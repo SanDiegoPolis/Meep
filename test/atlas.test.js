@@ -285,6 +285,7 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
   const oauth = (path, cookie) => fetch(base + path, {
     redirect: "manual", headers: cookie ? { Cookie: cookie } : {},
   });
+  const registered = new Set();
   const login = async (provider, verifyState = false) => {
     const start = await oauth("/auth/" + provider + "/start");
     const browserCookie = start.headers.getSetCookie()[0].split(";")[0];
@@ -295,7 +296,8 @@ test("OAuth sessions, per-field visibility, and temporary city changes work thro
     const callback = "/auth/" + provider + "/callback?code=mock&state=" + target.searchParams.get("state");
     if (verifyState) assert.equal((await oauth(callback)).headers.get("location"), "/?login=expired");
     const finished = await oauth(callback, browserCookie);
-    assert.equal(finished.headers.get("location"), "/");
+    assert.equal(finished.headers.get("location"), registered.has(provider) ? "/" : "/?welcome=1#profile");
+    registered.add(provider);
     assert.match(finished.headers.getSetCookie()[0], /HttpOnly.*Secure/);
     if (verifyState) {
       assert.equal((await oauth(callback, browserCookie)).headers.get("location"), "/?login=expired");
