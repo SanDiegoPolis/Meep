@@ -1,7 +1,7 @@
 import { api, button, cityLabel, el, statusLabels } from "./ui.js";
 
 export function chooseMergedAccount({ current, source, provider, revision }) {
-  const providerLabel = provider === "mua" ? "MUA" : "QQ";
+  const providerLabel = { email: "邮箱", phone: "手机号", qq: "QQ", mua: "MUA" }[provider];
   const dialog = el("dialog", "location-dialog account-merge-dialog");
   const title = el("h2", "", "合并账号");
   title.id = "account-merge-title";

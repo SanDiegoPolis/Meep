@@ -21,6 +21,7 @@ export function createRequestHandler({
   const usernameLogin = (secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname))
     && !demo && !preview && !liveTest;
   const verification = createVerification(legacyLogin && (secure || localLiveTest) ? delivery : {}, localPreview, clock);
+  const mergeEnabled = { ...verification.enabled, qq: Boolean(providers.qq), mua: Boolean(providers.mua) };
   const pendingMuaEmails = new Map();
   const muaSchoolSuggestions = new Map();
   const cookieSuffix = localPreview || localLiveTest ? (localPreview ? "_preview_" : "_live_test_") + (appUrl.port || "80") : "";
@@ -186,7 +187,7 @@ export function createRequestHandler({
         if (bindingProvider) {
           if (!providers[bindingProvider]) throw new HttpError(503, "本站尚未开通此登录方式。");
           pendingMuaEmails.delete(context.session.token_hash);
-          await store.cancelOAuthMerge(context.session.token_hash);
+          await store.cancelAccountMerge(context.session.token_hash);
           return json(res, {
             url: await startOAuth(req, res, bindingProvider, now, { bindSession: context.session.token_hash }),
           });
@@ -197,7 +198,10 @@ export function createRequestHandler({
         const bindSession = current.session.token_hash;
         if (path.endsWith("/request")) return json(res, await verification.send(payload, bindSession));
         const identifier = verification.verify(payload, bindSession);
-        return json(res, { bindings: await store.bindContact(current.account, payload.channel, identifier) });
+        const status = await store.bindContact(current.account, payload.channel, identifier, {
+          sessionHash: bindSession, now: clock(), admins,
+        });
+        return json(res, status === "merge" ? { merge: true } : { bindings: await store.bindings(current.account) });
       }
       if (path === "/api/bindings/merge" && ["GET", "POST", "DELETE"].includes(method)) {
         if (!legacyLogin) throw new HttpError(404, "账号绑定暂未启用。");
@@ -206,29 +210,26 @@ export function createRequestHandler({
         }
         const hash = context.session.token_hash;
         if (method === "DELETE") {
-          pendingMuaEmails.delete(hash);
-          muaSchoolSuggestions.delete(hash);
-          await store.cancelOAuthMerge(hash);
+          const cancelledContact = await store.cancelAccountMerge(hash);
+          if (!cancelledContact) {
+            pendingMuaEmails.delete(hash);
+            muaSchoolSuggestions.delete(hash);
+          }
           return json(res, { ok: true });
         }
         if (method === "GET") {
-          const { current, source, revision } = await store.pendingOAuthMerge(hash, clock(), admins);
-          if (!providers[source.provider]) throw new HttpError(503, "该登录方式暂未开通。");
-          return json(res, {
-            current: mergePreview(current),
-            source: mergePreview(source),
-            provider: source.provider,
-            revision,
-          });
+          const { current, source, provider, revision } = await store.pendingAccountMerge(hash, clock(), admins);
+          if (!mergeEnabled[provider]) throw new HttpError(503, "该登录方式暂未开通。");
+          return json(res, { current: mergePreview(current), source: mergePreview(source), provider, revision });
         }
         const { choice, revision } = await body(req, 4096);
         if (!["current", "source"].includes(choice) || typeof revision !== "string") {
           throw new HttpError(400, "请选择合并后保留的资料。");
         }
         const confirmedAt = clock();
-        const { source } = await store.pendingOAuthMerge(hash, confirmedAt, admins);
-        if (!providers[source.provider]) throw new HttpError(503, "该登录方式暂未开通。");
-        await store.mergeOAuthAccount(hash, choice, revision, confirmedAt, admins);
+        const { provider } = await store.pendingAccountMerge(hash, confirmedAt, admins);
+        if (!mergeEnabled[provider]) throw new HttpError(503, "该登录方式暂未开通。");
+        await store.mergeAccount(hash, choice, revision, confirmedAt, admins);
         return json(res, { ok: true });
       }
       if (method === "POST" && path === "/api/profile/school-suggestion") {

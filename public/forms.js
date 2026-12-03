@@ -5,7 +5,7 @@ import { startProfileTour } from "./profile-tour.js";
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
 export function renderProfile(main, data, session, onSaved, {
-  onboarding = false, onGuideEnd, muaEmail, focusSchoolSuggestion = false, schoolSuggestion, onSchoolSuggestion,
+  onboarding = false, onGuideEnd, muaEmail, focusSchoolSuggestion = false, schoolSuggestion, onSchoolSuggestion, onContactMerge,
 } = {}) {
   const form = el("form");
   form.id = "profile-form";
@@ -233,7 +233,7 @@ export function renderProfile(main, data, session, onSaved, {
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
   const content = session.legacyLogin
-    ? [accountBindings(data.bindings, session, muaEmail, focusSchool), form]
+    ? [accountBindings(data.bindings, session, muaEmail, focusSchool, onContactMerge), form]
     : [form];
   main.replaceChildren(header, ...content, account, calendar.dialog);
   if (onboarding) {
@@ -420,7 +420,7 @@ function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
   }
 }
 
-function accountBindings(bindings, session, muaEmail, onEmailBound) {
+function accountBindings(bindings, session, muaEmail, onEmailBound, onContactMerge) {
   const section = el("section", "panel account-bindings");
   section.innerHTML = `
     <div class="panel-heading"><h2>账号绑定</h2></div>
@@ -449,6 +449,10 @@ function accountBindings(bindings, session, muaEmail, onEmailBound) {
     if (!open) return;
     const form = bindingCodeForm(channel, label, async (path, payload) => {
       const result = await api(path, "POST", payload);
+      if (result.merge) {
+        if (!await onContactMerge()) render(channel);
+        return;
+      }
       bindings = result.bindings;
       render(channel);
       notify(label + "已绑定");
