@@ -450,7 +450,10 @@ function accountBindings(bindings, session, previewUnbindable, onEmailBound, onC
     section,
     showMuaEmailBinding(email) {
       const emailButton = $('button[data-binding-channel="email"]:not(:disabled)', grid);
-      if (emailButton) showContactForm("email", "邮箱", emailButton, email);
+      if (!emailButton) return false;
+      showContactForm("email", "邮箱", emailButton, email);
+      $('input[name="identifier"]', container)?.focus();
+      return true;
     },
   };
 
