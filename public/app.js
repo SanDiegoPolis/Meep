@@ -25,9 +25,9 @@ async function boot() {
   try {
     session = await readSession();
     const url = new URL(location.href);
-    onboarding = Boolean(session.viewer && url.searchParams.get("welcome") === "1");
-    url.searchParams.delete("welcome");
-    if (onboarding || (session.muaSchoolSuggestion && (!url.hash || url.hash === "#map"))) {
+    const newMember = Boolean(session.viewer && url.searchParams.get("welcome") === "1");
+    if (!newMember) url.searchParams.delete("welcome");
+    if (newMember || (session.muaSchoolSuggestion && (!url.hash || url.hash === "#map"))) {
       url.hash = "profile";
     }
     if (url.href !== location.href) history.replaceState(null, "", url.pathname + url.search + url.hash);
@@ -35,17 +35,32 @@ async function boot() {
     waitingForAnnouncement = Boolean(session.viewer && (
       session.muaSchoolSuggestion || binding === "email" || binding === "merge" || url.searchParams.get("login") === "mua-email"
     ));
+    if (newMember) {
+      await showNewMemberGuide();
+      return;
+    }
     await renderPage();
-    if (!onboarding) await showSignInNotices();
+    await showSignInNotices();
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
 }
 
-async function showSignInNotices() {
-  const announcementFirst = waitingForAnnouncement;
+async function showNewMemberGuide() {
+  const viewer = session.viewer;
+  await checkReleaseAnnouncement();
+  if (session.viewer !== viewer) return;
+  const url = new URL(location.href);
+  url.searchParams.delete("welcome");
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+  onboarding = true;
+  await renderPage();
+}
+
+async function showSignInNotices({ announcementChecked = false } = {}) {
+  const announcementFirst = waitingForAnnouncement || announcementChecked;
   if (announcementFirst) {
-    await checkReleaseAnnouncement();
+    if (!announcementChecked) await checkReleaseAnnouncement();
     waitingForAnnouncement = false;
     if (profilePage && session.muaSchoolSuggestion) {
       const latest = await readSession();
@@ -167,7 +182,7 @@ async function renderPage({ focusSchoolSuggestion = false } = {}) {
       },
       onGuideEnd: () => {
         onboarding = false;
-        void showSignInNotices().catch((error) => notify(error.message, true));
+        void showSignInNotices({ announcementChecked: true }).catch((error) => notify(error.message, true));
       },
     });
     else if (view === "trips") renderTrips(main, data, session.day, resetSession);
@@ -274,10 +289,12 @@ async function loginDemo(account, actions) {
 
 async function resetSession({ newMember = false } = {}) {
   session = await readSession();
-  onboarding = newMember && Boolean(session.viewer);
+  onboarding = false;
   waitingForAnnouncement = false;
-  history.replaceState(null, "", onboarding ? "/#profile" : "/#map");
-  await renderPage();
+  const needsGuide = newMember && Boolean(session.viewer);
+  history.replaceState(null, "", needsGuide ? "/?welcome=1#profile" : "/#map");
+  if (needsGuide) await showNewMemberGuide();
+  else await renderPage();
 }
 
 function readSession() {
