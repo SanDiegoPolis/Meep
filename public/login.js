@@ -292,7 +292,7 @@ function loginForm(channel, label, password, onLogin, { binding = false } = {}) 
       try {
         const result = await api(codePath + "/request", "POST", { channel, identifier: identifier.value });
         challenge = result.challenge;
-        code.value = "";
+        code.value = result.previewCode ?? "";
         status.textContent = result.previewCode
           ? "本机测试验证码：" + result.previewCode
           : "验证码已发送，五分钟内有效。";
