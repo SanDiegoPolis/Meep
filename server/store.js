@@ -68,7 +68,8 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     CREATE TABLE IF NOT EXISTS oauth_account_merges (
       session_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
       source_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
+      expires_at INTEGER NOT NULL,
+      verified_identifier TEXT
     );
     CREATE TABLE IF NOT EXISTS release_announcements (
       user_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -113,6 +114,11 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
       db.exec("ALTER TABLE oauth_states ADD COLUMN avatar_session_hash TEXT");
     }
     if (!columns.includes("bind_session_hash")) db.exec("ALTER TABLE oauth_states ADD COLUMN bind_session_hash TEXT");
+
+    const mergeColumns = db.prepare("PRAGMA table_info(oauth_account_merges)").all().map(({ name }) => name);
+    if (!mergeColumns.includes("verified_identifier")) {
+      db.exec("ALTER TABLE oauth_account_merges ADD COLUMN verified_identifier TEXT");
+    }
   });
 
   const accountsWithAvatars = `
@@ -193,20 +199,49 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     return account(linked ? accountById.get(linked.user_id) : accountByIdentity.get(provider, subject));
   }
 
+  const passwordByAccount = db.prepare("SELECT 1 FROM password_credentials WHERE user_id = ?");
+  const contactChannel = (identifier) => identifier.includes("@") ? "email" : "phone";
+  const hasContact = (user, channel) => contacts.all(user.id, user.id)
+    .some(({ identifier }) => contactChannel(identifier) === channel);
+
   function canMergeOAuth(current, source, provider, admins) {
-    return source.provider === provider
+    return (provider === "qq" || provider === "mua")
+      && source.provider === provider
       && !admins.has(source.provider + ":" + source.subject)
       && !oauthSubject(current, provider)
       && !contacts.get(source.id, source.id)
       && !linkedSubject.get(source.id, provider === "mua" ? "qq" : "mua")
-      && !db.prepare("SELECT 1 FROM password_credentials WHERE user_id = ?").get(source.id);
+      && !passwordByAccount.get(source.id);
   }
 
-  const clearOAuthMerge = db.prepare("DELETE FROM oauth_account_merges WHERE session_hash = ?");
+  function canMergeContact(current, source, identifier, admins) {
+    if (source.provider !== "verified" || admins.has(source.provider + ":" + source.subject)
+        || hasContact(current, contactChannel(identifier))
+        || oauthSubject(source, "qq") || oauthSubject(source, "mua") || passwordByAccount.get(source.id)) {
+      return false;
+    }
+    const identifiers = contacts.all(source.id, source.id);
+    return identifiers.length === 1 && identifiers[0].identifier === identifier
+      && verifiedIdentifier.get(identifier)?.user_id === source.id;
+  }
 
-  function pendingOAuthMerge(sessionHash, now, admins) {
+  const clearAccountMerge = db.prepare("DELETE FROM oauth_account_merges WHERE session_hash = ? RETURNING verified_identifier");
+  const expireAccountMerges = db.prepare("DELETE FROM oauth_account_merges WHERE expires_at <= ?");
+  const saveAccountMerge = db.prepare(`
+    INSERT INTO oauth_account_merges (session_hash, source_id, expires_at, verified_identifier) VALUES (?, ?, ?, ?)
+    ON CONFLICT(session_hash) DO UPDATE SET source_id = excluded.source_id, expires_at = excluded.expires_at,
+      verified_identifier = excluded.verified_identifier
+  `);
+
+  function queueAccountMerge(sessionHash, sourceId, now, identifier = null) {
+    expireAccountMerges.run(now);
+    saveAccountMerge.run(sessionHash, sourceId, now + PROMPT_MS, identifier);
+    return "merge";
+  }
+
+  function pendingAccountMerge(sessionHash, now, admins) {
     const row = db.prepare(`
-      SELECT s.user_id, m.source_id FROM oauth_account_merges m
+      SELECT s.user_id, m.source_id, m.verified_identifier FROM oauth_account_merges m
       JOIN sessions s ON s.token_hash = m.session_hash
       WHERE m.session_hash = ? AND m.expires_at > ? AND s.expires_at > ?
     `).get(sessionHash, now, now);
@@ -214,12 +249,15 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
 
     const current = account(accountById.get(row.user_id));
     const source = account(accountById.get(row.source_id));
-    if (!canMergeOAuth(current, source, source.provider, admins)) throw bindingConflict();
-
-    const revision = digest(JSON.stringify([current, source].map((user) => [
+    const identifier = row.verified_identifier;
+    const allowed = identifier ? canMergeContact(current, source, identifier, admins)
+      : canMergeOAuth(current, source, source.provider, admins);
+    if (!allowed) throw bindingConflict();
+    const profiles = [current, source].map((user) => [
       user.id, user.profile, user.display_avatar, user.last_login_city, user.override_city, user.override_until,
-    ])));
-    return { current, source, revision };
+    ]);
+    const revision = digest(JSON.stringify(identifier ? [identifier, profiles] : profiles));
+    return { current, source, revision, identifier, provider: identifier ? contactChannel(identifier) : source.provider };
   }
 
   function combinedRules(primary, secondary) {
@@ -317,15 +355,21 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     signInVerified,
     bindings,
     oauthSubject,
-    bindContact(user, channel, identifier) {
+    bindContact(user, channel, identifier, { sessionHash, now, admins }) {
       return transaction(() => {
+        clearAccountMerge.get(sessionHash);
         const owner = verifiedIdentifier.get(identifier) ?? passwordCredential.get(identifier);
-        if (owner?.user_id === user.id) return bindings(user);
-        const sameChannel = contacts.all(user.id, user.id)
-          .some((row) => row.identifier.includes("@") === (channel === "email"));
-        if (owner || sameChannel) throw bindingConflict();
+        if (owner?.user_id === user.id) return "ok";
+        if (owner) {
+          const source = account(accountById.get(owner.user_id));
+          if (canMergeContact(user, source, identifier, admins)) {
+            return queueAccountMerge(sessionHash, source.id, now, identifier);
+          }
+          throw bindingConflict();
+        }
+        if (hasContact(user, channel)) throw bindingConflict();
         insertVerified.run(identifier, user.id);
-        return bindings(user);
+        return "ok";
       });
     },
     bindOAuth(user, { provider, subject }, { sessionHash, now, admins } = {}) {
@@ -333,27 +377,22 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
         const owner = accountForIdentity(provider, subject);
         if (owner?.id === user.id) return "ok";
         if (owner && sessionHash && canMergeOAuth(user, owner, provider, admins)) {
-          db.prepare("DELETE FROM oauth_account_merges WHERE expires_at <= ?").run(now);
-          db.prepare(`
-            INSERT INTO oauth_account_merges (session_hash, source_id, expires_at) VALUES (?, ?, ?)
-            ON CONFLICT(session_hash) DO UPDATE SET source_id = excluded.source_id, expires_at = excluded.expires_at
-          `).run(sessionHash, owner.id, now + PROMPT_MS);
-          return "merge";
+          return queueAccountMerge(sessionHash, owner.id, now);
         }
         if (owner || oauthSubject(user, provider)) throw bindingConflict();
         db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(provider, subject, user.id);
         return "ok";
       });
     },
-    pendingOAuthMerge,
-    cancelOAuthMerge(sessionHash) {
-      clearOAuthMerge.run(sessionHash);
+    pendingAccountMerge,
+    cancelAccountMerge(sessionHash) {
+      return Boolean(clearAccountMerge.get(sessionHash)?.verified_identifier);
     },
-    mergeOAuthAccount(sessionHash, choice, revision, now, admins) {
+    mergeAccount(sessionHash, choice, revision, now, admins) {
       return transaction(() => {
-        const plan = pendingOAuthMerge(sessionHash, now, admins);
+        const plan = pendingAccountMerge(sessionHash, now, admins);
         if (plan.revision !== revision) throw new HttpError(409, "资料已更新，请重新打开合并预览。");
-        const { current, source } = plan;
+        const { current, source, identifier } = plan;
         const useSource = choice === "source";
         const primary = useSource ? source : current;
         const secondary = useSource ? current : source;
@@ -376,8 +415,13 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
           INSERT OR IGNORE INTO release_announcements (user_id, release_tag)
           SELECT ?, release_tag FROM release_announcements WHERE user_id = ?
         `).run(current.id, source.id);
+        if (identifier) {
+          db.prepare("UPDATE verified_identifiers SET user_id = ? WHERE identifier = ? AND user_id = ?")
+            .run(current.id, identifier, source.id);
+        } else {
+          db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(source.provider, source.subject, current.id);
+        }
         db.prepare("DELETE FROM accounts WHERE id = ?").run(source.id);
-        db.prepare("INSERT INTO linked_oauth VALUES (?, ?, ?)").run(source.provider, source.subject, current.id);
         db.prepare("UPDATE sessions SET observed_city = NULL, expected_city = NULL, prompt_until = NULL WHERE user_id = ?")
           .run(current.id);
       });

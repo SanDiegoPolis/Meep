@@ -22,7 +22,9 @@ async function loginServer(t, options) {
     store.close();
   });
   const base = "http://127.0.0.1:" + server.address().port;
-  const get = (path, cookie) => fetch(base + path, { redirect: "manual", headers: cookie ? { Cookie: cookie } : {} });
+  const get = (path, cookie, headers = {}) => fetch(base + path, {
+    redirect: "manual", headers: cookie ? { Cookie: cookie, ...headers } : headers,
+  });
   const session = async (cookie) => (await get("/api/session", cookie)).json();
   const write = (method, path, body, headers) => fetch(base + "/api/" + path, {
     method, body: JSON.stringify(body),
@@ -408,8 +410,8 @@ test("The four bound login methods resolve to one profile, with session-bound pr
 });
 
 test("An independent OAuth account can be merged after proof, while either profile can be kept", async (t) => {
-  for (const choice of ["current", "source"]) {
-    await t.test(choice, async (t) => {
+  for (const [provider, choice] of [["mua", "current"], ["mua", "source"], ["qq", "current"]]) {
+    await t.test(provider + " " + choice, async (t) => {
       const origin = "http://127.0.0.1:4181";
       let now = Date.now();
       const { get, post, put, remove, session, store } = await loginServer(t, {
@@ -429,10 +431,10 @@ test("An independent OAuth account can be merged after proof, while either profi
       assert.equal((await post("login/password", { identifier: "13800138000", password: username.password })).status, 404);
 
       async function authorize(member) {
-        const start = member ? await post("bindings/mua/start", {}, { Cookie: member }) : await get("/auth/mua/start");
+        const start = member ? await post("bindings/" + provider + "/start", {}, { Cookie: member }) : await get("/auth/" + provider + "/start");
         const url = new URL(member ? (await start.json()).url : start.headers.get("location"));
         const cookies = cookie(start) + (member ? "; " + member : "");
-        return get("/auth/mua/callback?code=a&state=" + url.searchParams.get("state"), cookies);
+        return get("/auth/" + provider + "/callback?code=a&state=" + url.searchParams.get("state"), cookies);
       }
 
       const otherCookie = cookie(await authorize());
@@ -441,12 +443,12 @@ test("An independent OAuth account can be merged after proof, while either profi
       const trip = (city) => ({ kind: "trip", city, annual: false, start: "2026-12-02", end: "2026-12-04" });
       const save = (member, nickname, rules) => put("profile", { nickname, status: "hidden", rules }, { Cookie: member });
       assert.equal((await save(mainCookie, "主账号资料", [trip(1796236)])).status, 200);
-      assert.equal((await save(otherCookie, "MUA资料", [trip(1816670), trip(1796236)])).status, 200);
+      assert.equal((await save(otherCookie, "外部账号资料", [trip(1816670), trip(1796236)])).status, 200);
       const memberSession = (member) => store.getSession(member.split("=")[1], now);
       const mainSession = memberSession(mainCookie);
       const otherSession = memberSession(otherCookie);
       store.saveProfile(mainId, mainSession.account.profile, "2026-12-02", Buffer.from("main avatar"));
-      store.saveProfile(otherId, otherSession.account.profile, "2026-12-02", Buffer.from("MUA avatar"));
+      store.saveProfile(otherId, otherSession.account.profile, "2026-12-02", Buffer.from("external avatar"));
       assert.equal(store.claimReleaseAnnouncement(otherSession.session.token_hash, "v1.3.0", now), true);
       const previewPath = "/api/bindings/merge";
       assert.equal((await get(previewPath, mainCookie)).status, 409);
@@ -457,12 +459,12 @@ test("An independent OAuth account can be merged after proof, while either profi
       assert.equal((await session(otherCookie)).viewer.id, otherId);
       assert.equal((await authorize(mainCookie)).headers.get("location"), "/?binding=merge#profile");
       const preview = await (await get(previewPath, mainCookie)).json();
-      assert.equal(preview.source.details.find(({ key }) => key === "nickname").value, "MUA资料");
+      assert.equal(preview.source.details.find(({ key }) => key === "nickname").value, "外部账号资料");
       assert.equal(preview.current.details.find(({ key }) => key === "nickname").value, "主账号资料");
       const confirm = (revision) => post("bindings/merge", { choice, revision }, headers);
       assert.equal((await post("bindings/merge", { choice, revision: preview.revision }, { Cookie: otherCookie })).status, 409);
       assert.equal((await post("bindings/merge", { choice, revision: preview.revision }, { ...headers, Origin: "https://another.example.test" })).status, 403);
-      assert.equal((await save(otherCookie, "更新后的MUA资料", [trip(1816670), trip(1796236)])).status, 200);
+      assert.equal((await save(otherCookie, "更新后的外部账号资料", [trip(1816670), trip(1796236)])).status, 200);
       assert.equal((await confirm(preview.revision)).status, 409);
 
       const latest = await (await get(previewPath, mainCookie)).json();
@@ -474,13 +476,13 @@ test("An independent OAuth account can be merged after proof, while either profi
       assert.equal((await confirm(ready.revision)).status, 409);
       assert.equal((await session(otherCookie)).viewer, null);
       assert.equal((await session(mainCookie)).viewer.id, mainId);
-      assert.equal((await session(mainCookie)).viewer.nickname, choice === "current" ? "主账号资料" : "更新后的MUA资料");
+      assert.equal((await session(mainCookie)).viewer.nickname, choice === "current" ? "主账号资料" : "更新后的外部账号资料");
       const mergedProfile = await (await get("/api/profile", mainCookie)).json();
-      assert.equal(mergedProfile.bindings.mua, true);
+      assert.equal(mergedProfile.bindings[provider], true);
       assert.ok(mergedProfile.avatar.startsWith("/api/avatars/" + mainId + "/"));
       const avatar = await get(mergedProfile.avatar, mainCookie);
       assert.equal(avatar.status, 200);
-      assert.equal(await avatar.text(), choice === "current" ? "main avatar" : "MUA avatar");
+      assert.equal(await avatar.text(), choice === "current" ? "main avatar" : "external avatar");
       assert.equal(store.claimReleaseAnnouncement(mainSession.session.token_hash, "v1.3.0", now), false);
       const data = await (await get("/api/trips", mainCookie)).json();
       assert.deepEqual(data.trips.map(({ city }) => city.id).sort(), [1796236, 1816670]);
@@ -492,7 +494,90 @@ test("An independent OAuth account can be merged after proof, while either profi
   }
 });
 
-test("MUA email is optional and a verified email already owned by another account stays separate", async (t) => {
+test("Email and phone each need verified control and confirmation before merging an independent profile", async (t) => {
+  for (const [channel, identifier, choice] of [
+    ["email", "owner@example.test", "source"], ["phone", "13800138000", "current"],
+  ]) {
+    await t.test(channel, async (t) => {
+      const origin = "https://map.example.test";
+      let now = Date.now();
+      let code;
+      const deliver = async (_, value) => { code = value; };
+      const { get, post, put, remove, session } = await loginServer(t, {
+        origin, legacyLogin: true, delivery: { [channel]: deliver }, clock: () => now,
+      });
+      const credentials = { username: "主账户", password: "local-test-Password6" };
+      const main = cookie(await post("register/password", credentials));
+      const mainId = (await session(main)).viewer.id;
+      const headers = { Cookie: main };
+      const input = { channel, identifier };
+      async function proof(path, headers) {
+        now += 60_000;
+        const response = await post(path + "/request", input, headers);
+        assert.equal(response.status, 200);
+        const { challenge } = await response.json();
+        return { ...input, challenge, code };
+      }
+      const loginContact = async () => {
+        const response = await post("login/code/verify", await proof("login/code"));
+        assert.equal(response.status, 200);
+        return cookie(response);
+      };
+
+      const source = await loginContact();
+      const sourceId = (await session(source)).viewer.id;
+      assert.notEqual(sourceId, mainId);
+      const trip = (city) => ({ kind: "trip", city, annual: false, start: "2026-12-02", end: "2026-12-04" });
+      const save = (member, nickname, city) => put("profile", {
+        nickname, status: "available", rules: [trip(city)],
+      }, { Cookie: member });
+      assert.equal((await save(main, "当前资料", 1796236)).status, 200);
+      assert.equal((await save(source, "独立资料", 1816670)).status, 200);
+
+      const previewMerge = (member) => get("/api/bindings/merge", member, { "X-Forwarded-Proto": "https" });
+      const binding = await proof("bindings/code", headers);
+      const wrongCode = (binding.code[0] === "0" ? "1" : "0") + binding.code.slice(1);
+      assert.equal((await post("bindings/code/verify", { ...binding, code: wrongCode }, headers)).status, 401);
+      assert.equal((await post("bindings/code/verify", binding, { Cookie: source })).status, 401);
+      assert.equal((await previewMerge(main)).status, 409);
+      const offered = await post("bindings/code/verify", binding, headers);
+      assert.equal(offered.status, 200);
+      assert.deepEqual(await offered.json(), { merge: true });
+      assert.equal((await previewMerge(source)).status, 409);
+      assert.equal((await session(source)).viewer.id, sourceId);
+      assert.equal((await remove("bindings/merge", headers)).status, 200);
+      assert.equal((await previewMerge(main)).status, 409);
+      assert.equal((await post("bindings/code/verify", binding, headers)).status, 401);
+      assert.equal((await session(source)).viewer.id, sourceId);
+
+      const restarted = await post("bindings/code/verify", await proof("bindings/code", headers), headers);
+      assert.deepEqual(await restarted.json(), { merge: true });
+      const preview = await (await previewMerge(main)).json();
+      assert.equal(preview.provider, channel);
+      assert.equal(preview.current.details.find(({ key }) => key === "nickname").value, "当前资料");
+      assert.equal(preview.source.details.find(({ key }) => key === "nickname").value, "独立资料");
+      const change = { choice, revision: preview.revision };
+      assert.equal((await post("bindings/merge", change, { Cookie: source })).status, 409);
+      assert.equal((await post("bindings/merge", change, headers)).status, 200);
+      assert.equal((await post("bindings/merge", change, headers)).status, 409);
+      assert.equal((await session(source)).viewer, null);
+
+      const passwordLogin = await post("login/password", credentials);
+      assert.equal(passwordLogin.status, 200);
+      for (const member of [main, cookie(passwordLogin), await loginContact()]) {
+        const { viewer } = await session(member);
+        assert.equal(viewer.id, mainId);
+        assert.equal(viewer.nickname, choice === "source" ? "独立资料" : "当前资料");
+        const { bindings } = await (await get("/api/profile", member)).json();
+        assert.ok(bindings[channel]);
+      }
+      const { trips } = await (await get("/api/trips", main)).json();
+      assert.deepEqual(trips.map(({ city }) => city.id).sort(), [1796236, 1816670]);
+    });
+  }
+});
+
+test("MUA email is optional and a verified email needs separate confirmation before merging", async (t) => {
   const origin = "http://127.0.0.1:4181";
   let now = Date.now();
   const { get, post, session } = await loginServer(t, {
@@ -544,8 +629,13 @@ test("MUA email is optional and a verified email already owned by another accoun
   const preview = await (await get("/api/bindings/merge", target)).json();
   assert.equal((await post("bindings/merge", { choice: "current", revision: preview.revision }, { Cookie: target })).status, 200);
   assert.equal((await claim(target)).email, otherEmail.identifier);
-  assert.equal((await verify("bindings/code", otherEmail, target)).status, 409);
+  const offer = await verify("bindings/code", otherEmail, target);
+  assert.equal(offer.status, 200);
+  assert.deepEqual(await offer.json(), { merge: true });
   assert.equal((await profile(target)).bindings.email, null);
+  assert.equal((await post("bindings/merge", {}, { Cookie: target })).status, 400);
+  assert.equal((await get("/api/bindings/merge", target)).status, 200);
+  assert.equal((await session(other)).viewer.id, otherId);
   assert.equal((await session(cookie(await authorize("c")))).viewer.id, targetId);
   assert.equal((await session(cookie(await verify("login/code", otherEmail)))).viewer.id, otherId);
 });

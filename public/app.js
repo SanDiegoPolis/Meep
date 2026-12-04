@@ -144,6 +144,7 @@ async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
     }, {
       onboarding,
       muaEmail,
+      onContactMerge: confirmAccountMerge,
       focusSchoolSuggestion,
       schoolSuggestion: waitingForAnnouncement ? null : session.muaSchoolSuggestion,
       async onSchoolSuggestion(accepted, current) {
@@ -233,6 +234,16 @@ function readSession() {
   return api("/api/session?zone=" + encodeURIComponent(zone));
 }
 
+async function confirmAccountMerge() {
+  const preview = await api("/api/bindings/merge");
+  if (!await chooseMergedAccount(preview)) return false;
+  session = await readSession();
+  await renderPage({ focusSchoolSuggestion: true });
+  notify("账号已合并");
+  if (preview.provider === "mua") await offerMuaEmailBinding();
+  return true;
+}
+
 async function showAuthResult() {
   const query = new URLSearchParams(location.search);
   const sync = query.get("qqAvatar");
@@ -242,13 +253,7 @@ async function showAuthResult() {
   if (!code) return;
   if (binding === "merge") {
     try {
-      const preview = await api("/api/bindings/merge");
-      if (await chooseMergedAccount(preview)) {
-        session = await readSession();
-        await renderPage({ focusSchoolSuggestion: true });
-        notify("账号已合并");
-        if (preview.provider === "mua") await offerMuaEmailBinding();
-      }
+      await confirmAccountMerge();
     } catch (error) {
       notify(error.message, true);
     }
