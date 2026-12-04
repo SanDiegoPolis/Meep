@@ -230,7 +230,7 @@ export function renderProfile(main, data, session, onSaved, {
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
   const bindings = session.legacyLogin
-    ? accountBindings(data.bindings, session, data.previewUnbindable, focusSchool, onContactMerge) : null;
+    ? accountBindings(data.bindings, session, focusSchool, onContactMerge) : null;
   const content = bindings ? [bindings.section, form] : [form];
   main.replaceChildren(header, ...content, account, calendar.dialog);
   showSchoolSuggestion(schoolSuggestion, focusSchoolSuggestion);
@@ -427,7 +427,7 @@ function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
   }
 }
 
-function accountBindings(bindings, session, previewUnbindable, onEmailBound, onContactMerge) {
+function accountBindings(bindings, session, onEmailBound, onContactMerge) {
   const section = el("section", "panel account-bindings");
   section.innerHTML = `
     <div class="panel-heading"><h2>账号绑定</h2></div>
