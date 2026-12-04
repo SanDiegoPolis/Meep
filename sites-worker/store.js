@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { accountCities, activeOverride, canonicalCityId, scheduledCity } from "../server/location.js";
 import { defaultSettings, HttpError, initialProfile } from "../server/profile.js";
 import { digest, nonce, validNonce } from "../server/tokens.js";
+import { claimReleaseAnnouncementsSql } from "../server/releases.js";
 
 const dayMs = 86_400_000;
 const promptMs = 600_000;
@@ -87,13 +88,9 @@ export function openHostedStore(db, cityAvailable) {
 
   return {
     settings,
-    async claimReleaseAnnouncement(sessionHash, tag, now) {
-      const result = await query(`
-        INSERT INTO release_announcements (user_id, release_tag)
-        SELECT user_id, ? FROM sessions WHERE token_hash = ? AND expires_at > ?
-        ON CONFLICT (user_id, release_tag) DO NOTHING
-      `, tag, sessionHash, now).run();
-      return result.meta.changes === 1;
+    async claimReleaseAnnouncements(sessionHash, tags, now) {
+      const { results } = await query(claimReleaseAnnouncementsSql, sessionHash, now, JSON.stringify(tags)).all();
+      return results.map(({ release_tag }) => release_tag);
     },
     getSession,
     prompt,

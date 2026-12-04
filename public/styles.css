@@ -399,6 +399,10 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--green); }
 .location-dialog p { color: var(--muted); margin: 8px 0; }
 .location-dialog .eyebrow { margin: 0 0 5px; color: var(--green); }
 .release-preview { width: min(440px, calc(100% - 26px)); }
+.release-preview-pages { display: grid; grid-auto-flow: column; grid-auto-columns: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.release-preview-page { min-width: 0; overflow-wrap: anywhere; scroll-snap-align: start; scroll-snap-stop: always; }
+.release-preview-navigation { display: flex; justify-content: center; align-items: center; gap: 12px; }
+.release-preview-navigation .button { min-width: 44px; min-height: 38px; }
 .release-preview-label { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--green); font-size: 13px; font-weight: 700; }
 .release-preview-notes { display: grid; gap: 8px; margin: 14px 0 20px; padding-left: 20px; line-height: 1.5; }
 .month-day-dialog { width: min(340px, calc(100% - 26px)); }
