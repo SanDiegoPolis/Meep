@@ -7,7 +7,7 @@ import { openHostedStore } from "./store.js";
 import { assets, compressedCities, timeZones } from "./generated-assets.js";
 
 let catalog;
-const latestRelease = createReleaseFeed();
+const releaseFeed = createReleaseFeed();
 
 function requestAdapter(request, url) {
   const headers = Object.fromEntries(request.headers);
@@ -67,7 +67,7 @@ export default {
     const store = openHostedStore(env.DB, catalog.get);
     const admins = new Set((env.ADMIN_ACCOUNTS ?? "").split(",").map((part) => part.trim()).filter(Boolean));
     const handle = createRequestHandler({
-      store, cities: catalog, providers: {}, geo, origin: url.origin, latestRelease,
+      store, cities: catalog, providers: {}, geo, origin: url.origin, releaseFeed,
       timeZone: "Asia/Shanghai", admins, delivery: {}, assets,
     });
     await handle(requestAdapter(request, url), reply);

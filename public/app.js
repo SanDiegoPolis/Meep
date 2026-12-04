@@ -24,44 +24,52 @@ void boot();
 async function boot() {
   try {
     session = await readSession();
-    const url = new URL(location.href);
-    const newMember = Boolean(session.viewer && url.searchParams.get("welcome") === "1");
-    if (!newMember) url.searchParams.delete("welcome");
-    if (newMember || (session.muaSchoolSuggestion && (!url.hash || url.hash === "#map"))) {
-      url.hash = "profile";
-    }
-    if (url.href !== location.href) history.replaceState(null, "", url.pathname + url.search + url.hash);
-    const binding = url.searchParams.get("binding");
-    waitingForSignInNotices = Boolean(session.viewer && (
-      session.muaSchoolSuggestion || binding === "email" || binding === "merge" || url.searchParams.get("login") === "mua-email"
-    ));
-    if (newMember) {
-      await showNewMemberGuide();
+    const destination = new URL(location.href);
+    if (!session.viewer) {
+      destination.searchParams.delete("welcome");
+      history.replaceState(null, "", destination.pathname + destination.search + destination.hash);
+      await renderPage();
+      await showAuthResult();
       return;
     }
-    await renderPage();
-    await showSignInNotices();
+    const newMember = destination.searchParams.get("welcome") === "1";
+    const fromHome = !destination.hash || destination.hash === "#map";
+    const auth = destination.searchParams;
+    const oauthReturn = auth.has("binding") || auth.has("qqAvatar") || auth.get("login") === "mua-email";
+    if (newMember || oauthReturn || (session.muaSchoolSuggestion && fromHome)) destination.hash = "profile";
+    waitingForSignInNotices = Boolean(session.muaSchoolSuggestion || oauthReturn);
+    await enterSignedInPage(destination, { newMember, homeFirst: newMember || oauthReturn || fromHome });
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
 }
 
-async function showNewMemberGuide() {
+async function enterSignedInPage(destination, { newMember = false, homeFirst = true } = {}) {
   const viewer = session.viewer;
-  await checkReleaseAnnouncement();
+  const home = new URL(destination);
+  home.hash = "map";
+  let homeRendered = false;
+  async function showHome() {
+    if (homeRendered && map && location.hash === "#map") return;
+    history.replaceState(null, "", home.pathname + home.search + home.hash);
+    await renderPage();
+    homeRendered = true;
+  }
+
+  if (homeFirst) await showHome();
+  await checkReleaseAnnouncement(showHome);
   if (session.viewer !== viewer) return;
-  const url = new URL(location.href);
-  url.searchParams.delete("welcome");
-  history.replaceState(null, "", url.pathname + url.search + url.hash);
-  onboarding = true;
-  await renderPage();
+
+  destination.searchParams.delete("welcome");
+  history.replaceState(null, "", destination.pathname + destination.search + destination.hash);
+  onboarding = newMember;
+  if (!map || (destination.hash && destination.hash !== "#map")) await renderPage();
+  if (!onboarding) await showSignInNotices();
 }
 
-async function showSignInNotices({ announcementChecked = false } = {}) {
-  const announcementFirst = waitingForSignInNotices || announcementChecked;
-  if (announcementFirst && !announcementChecked) await checkReleaseAnnouncement();
+async function showSignInNotices() {
   const emailFormOpened = await showAuthResult();
-  if (announcementFirst) {
+  if (waitingForSignInNotices) {
     waitingForSignInNotices = false;
     if (profilePage && session.muaSchoolSuggestion) {
       const latest = await readSession();
@@ -71,48 +79,47 @@ async function showSignInNotices({ announcementChecked = false } = {}) {
       }
     }
   }
-  if (!$(".school-suggestion", main)) {
-    if (announcementFirst) showLocationPrompt();
-    else showStartupNotices();
-  }
+  if (!$(".school-suggestion", main)) showLocationPrompt();
 }
 
-function showStartupNotices() {
-  showLocationPrompt();
-  void checkReleaseAnnouncement();
-}
-
-async function checkReleaseAnnouncement() {
+async function checkReleaseAnnouncement(beforeDisplay) {
   const accountId = session.viewer?.id;
-  if (!accountId || onboarding) return;
-  if (dialog.open) {
-    dialog.addEventListener("close", checkReleaseAnnouncement, { once: true });
-    return;
-  }
+  if (!accountId || onboarding || dialog.open) return;
   try {
-    const { release } = await api("/api/releases/announcement", "POST");
-    if (release && session.viewer?.id === accountId) await showReleaseAnnouncement(release);
+    const { releases } = await api("/api/releases/announcement", "POST");
+    if (!releases.length || session.viewer?.id !== accountId) return;
+    await beforeDisplay?.();
+    if (session.viewer?.id === accountId) await showReleaseAnnouncement(releases);
   } catch {
     // A temporary announcement failure should not interrupt the rest of the site.
   }
 }
 
-function showReleaseAnnouncement({ tag, notes, url }) {
+function showReleaseAnnouncement(releases) {
   const popup = el("dialog", "location-dialog release-preview");
   const title = el("h2", "", "面基地图更新了");
   title.id = "release-preview-title";
   popup.setAttribute("aria-labelledby", title.id);
-  const release = el("div", "release-preview-label");
-  release.append(el("span", "", "更新公告"), el("span", "badge", tag));
-  popup.append(release, title);
-  if (notes.length) {
-    const list = el("ul", "release-preview-notes");
-    for (const note of notes) list.append(el("li", "", note));
-    popup.append(list);
-  }
+  const track = el("div", "release-preview-pages");
+  const pages = releases.map(({ tag, notes }) => {
+    const page = el("section", "release-preview-page");
+    page.setAttribute("aria-label", "版本 " + tag);
+    const label = el("div", "release-preview-label");
+    label.append(el("span", "", "更新公告"), el("span", "badge", tag));
+    page.append(label);
+    if (notes.length) {
+      const list = el("ul", "release-preview-notes");
+      for (const note of notes) list.append(el("li", "", note));
+      page.append(list);
+    }
+    track.append(page);
+    return page;
+  });
+  popup.append(title, track);
+
   const actions = el("div", "dialog-actions");
   const details = el("a", "button secondary", "查看发布说明");
-  details.href = url;
+  details.href = releases[0].url;
   details.target = "_blank";
   details.rel = "noopener noreferrer";
   details.addEventListener("click", () => popup.close());
@@ -120,6 +127,45 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   dismiss.autofocus = true;
   dismiss.addEventListener("click", () => popup.close());
   actions.append(details, dismiss);
+
+  if (pages.length > 1) {
+    let active = 0;
+    const navigation = el("div", "release-preview-navigation");
+    const newer = button("←", "button secondary small");
+    const older = button("→", "button secondary small");
+    newer.setAttribute("aria-label", "查看较新的版本");
+    older.setAttribute("aria-label", "查看较旧的版本");
+    const count = el("span", "hint");
+    count.setAttribute("role", "status");
+    navigation.append(newer, count, older);
+    popup.append(navigation);
+    newer.addEventListener("click", () => turn(-1));
+    older.addEventListener("click", () => turn(1));
+    popup.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      turn(event.key === "ArrowLeft" ? -1 : 1);
+    });
+    track.addEventListener("scroll", () => {
+      if (track.clientWidth) update(Math.round(track.scrollLeft / track.clientWidth));
+    }, { passive: true });
+    update(0);
+
+    function turn(direction) {
+      const page = Math.max(0, Math.min(pages.length - 1, active + direction));
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      track.scrollTo({ left: page * track.clientWidth, behavior: reducedMotion ? "instant" : "smooth" });
+    }
+
+    function update(index) {
+      active = Math.max(0, Math.min(pages.length - 1, index));
+      for (const [position, page] of pages.entries()) page.setAttribute("aria-hidden", String(position !== active));
+      newer.disabled = active === 0;
+      older.disabled = active === pages.length - 1;
+      count.textContent = (active + 1) + " / " + pages.length;
+      details.href = releases[active].url;
+    }
+  }
   popup.append(actions);
   return new Promise((resolve) => {
     popup.addEventListener("close", () => {
@@ -148,8 +194,7 @@ async function renderPage({ focusSchoolSuggestion = false } = {}) {
   if (view === "map") {
     map = mountMap(main, session, loginDemo, resetSession, async (path, credentials) => {
       const { newMember } = await api(path, "POST", credentials);
-      await resetSession({ newMember });
-      if (!onboarding) showStartupNotices();
+      await resetSession({ signedIn: true, newMember });
     });
     return;
   }
@@ -182,7 +227,7 @@ async function renderPage({ focusSchoolSuggestion = false } = {}) {
       },
       onGuideEnd: () => {
         onboarding = false;
-        void showSignInNotices({ announcementChecked: true }).catch((error) => notify(error.message, true));
+        void showSignInNotices().catch((error) => notify(error.message, true));
       },
     });
     else if (view === "trips") renderTrips(main, data, session.day, resetSession);
@@ -231,10 +276,28 @@ function renderHeader(view) {
     });
     account.append(login);
   }
+  if (session.previewReleasePush) {
+    const push = button("推送测试公告", "button secondary small");
+    push.addEventListener("click", () => void publishPreviewAnnouncement(push));
+    account.append(push);
+  }
   if (session.previewSiteReset) {
     const reset = button("重置测试站", "button secondary small");
     reset.addEventListener("click", showPreviewSiteReset);
     account.append(reset);
+  }
+}
+
+async function publishPreviewAnnouncement(control) {
+  control.disabled = true;
+  try {
+    const { tag } = await api("/api/preview/release", "POST");
+    if (session.viewer && map) await checkReleaseAnnouncement();
+    else notify("已推送测试公告 " + tag + "。登录或刷新后可查看。");
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    control.disabled = false;
   }
 }
 
@@ -278,8 +341,7 @@ async function loginDemo(account, actions) {
   buttons.forEach((control) => control.disabled = true);
   try {
     await api("/api/demo", "POST", { account });
-    await resetSession();
-    showStartupNotices();
+    await resetSession({ signedIn: true });
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -287,14 +349,17 @@ async function loginDemo(account, actions) {
   }
 }
 
-async function resetSession({ newMember = false } = {}) {
+async function resetSession({ signedIn = false, newMember = false } = {}) {
   session = await readSession();
   onboarding = false;
   waitingForSignInNotices = false;
-  const needsGuide = newMember && Boolean(session.viewer);
-  history.replaceState(null, "", needsGuide ? "/?welcome=1#profile" : "/#map");
-  if (needsGuide) await showNewMemberGuide();
-  else await renderPage();
+  if (signedIn && session.viewer) {
+    const destination = new URL(newMember ? "/?welcome=1#profile" : "/#map", location.origin);
+    await enterSignedInPage(destination, { newMember });
+    return;
+  }
+  history.replaceState(null, "", "/#map");
+  await renderPage();
 }
 
 function readSession() {

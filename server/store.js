@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { digest, nonce, validNonce } from "./tokens.js";
+import { claimReleaseAnnouncementsSql } from "./releases.js";
 import { DatabaseSync } from "node:sqlite";
 import { accountCities, activeOverride, canonicalCityId, scheduledCity } from "./location.js";
 import { defaultSettings, HttpError, initialProfile, maxScheduleRules } from "./profile.js";
@@ -126,11 +127,7 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
     FROM accounts LEFT JOIN profile_avatars ON profile_avatars.user_id = accounts.id
   `;
   const accountById = db.prepare(accountsWithAvatars + " WHERE accounts.id = ?");
-  const claimRelease = db.prepare(`
-    INSERT INTO release_announcements (user_id, release_tag)
-    SELECT user_id, ? FROM sessions WHERE token_hash = ? AND expires_at > ?
-    ON CONFLICT (user_id, release_tag) DO NOTHING
-  `);
+  const claimReleases = db.prepare(claimReleaseAnnouncementsSql);
   const setAvatar = db.prepare(`
     INSERT INTO profile_avatars (user_id, revision, image, qq_url) VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET revision = excluded.revision, image = excluded.image, qq_url = excluded.qq_url
@@ -372,7 +369,10 @@ export function openStore(file, cityAvailable = Number.isSafeInteger) {
   return {
     settings,
     claimReleaseAnnouncement(sessionHash, tag, now) {
-      return claimRelease.run(tag, sessionHash, now).changes === 1;
+      return Boolean(claimReleases.get(sessionHash, now, JSON.stringify([tag])));
+    },
+    claimReleaseAnnouncements(sessionHash, tags, now) {
+      return claimReleases.all(sessionHash, now, JSON.stringify(tags)).map(({ release_tag }) => release_tag);
     },
     signIn: (...args) => signInWithStatus(...args).token,
     signInWithStatus,
