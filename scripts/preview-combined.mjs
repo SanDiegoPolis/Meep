@@ -15,14 +15,23 @@ function createPreview() {
   const store = openStore(":memory:", cities.get);
   try {
     seedDemo(store);
+    let release = {
+      tag: "v1.3.0", notes: ["这是一条用于联合验收的本地更新公告。"],
+      url: "https://github.com/SanDiegoPolis/Meep/releases/tag/v1.3.0",
+    };
+    let releaseNumber = 0;
+    function pushPreviewRelease() {
+      releaseNumber += 1;
+      const tag = "v1.3.0-test." + releaseNumber;
+      release = { ...release, tag, notes: ["这是手动推送的第 " + releaseNumber + " 条本地测试公告。"] };
+      return tag;
+    }
+
     const app = createApp({
-      origin, cities, store, preview: true, resetPreviewData,
+      origin, cities, store, preview: true, resetPreviewData, pushPreviewRelease,
       providers: previewProviders(origin), admins: new Set(["qq:preview:a"]), timeZone: "Asia/Shanghai",
       geo: { city: async () => 1796236, country: async () => "CN" },
-      latestRelease: async () => ({
-        tag: "v1.3.0", notes: ["这是一条用于联合验收的本地更新公告。"],
-        url: "https://github.com/SanDiegoPolis/Meep/releases/tag/v1.3.0",
-      }),
+      latestRelease: async () => release,
     });
     return { store, handle: app.listeners("request")[0], inFlight: 0, retired: false };
   } catch (error) {

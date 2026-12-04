@@ -816,6 +816,24 @@ test("Preview bindings can be removed by channel or reset while keeping original
   assert.equal((await regular.remove("preview/bindings/qq", cookieHeader)).status, 404);
 });
 
+test("Simulated announcements can only be published from the enabled loopback preview", async (t) => {
+  const origin = "http://127.0.0.1:4174";
+  let pushes = 0;
+  const pushPreviewRelease = () => "v1.3.0-test." + ++pushes;
+  const preview = await loginServer(t, { origin, preview: true, pushPreviewRelease });
+  const regular = await loginServer(t, { origin });
+  const live = await loginServer(t, { origin: "https://map.example.test", preview: true, pushPreviewRelease });
+  assert.equal((await preview.session()).previewReleasePush, true);
+  for (const instance of [regular, live]) {
+    assert.equal((await instance.session()).previewReleasePush, undefined);
+    assert.equal((await instance.post("preview/release", {})).status, 404);
+  }
+  assert.equal((await preview.post("preview/release", {}, { Origin: "https://other.example.test" })).status, 403);
+  assert.equal(pushes, 0);
+  assert.deepEqual(await (await preview.post("preview/release", {})).json(), { tag: "v1.3.0-test.1" });
+  assert.deepEqual(await (await preview.post("preview/release", {})).json(), { tag: "v1.3.0-test.2" });
+});
+
 test("Resetting the whole site requires an explicitly enabled loopback preview", async (t) => {
   const origin = "http://127.0.0.1:4181";
   let resets = 0;

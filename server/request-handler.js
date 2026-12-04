@@ -10,7 +10,7 @@ import { createVerification } from "./verification.js";
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
   preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest,
-  localEmailVerification = false, resetPreviewData, clock = Date.now, latestRelease,
+  localEmailVerification = false, resetPreviewData, pushPreviewRelease, clock = Date.now, latestRelease,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -19,6 +19,7 @@ export function createRequestHandler({
   const local = appUrl.protocol === "http:" && appUrl.hostname === "127.0.0.1";
   const localPreview = local && preview;
   const canResetPreview = localPreview && typeof resetPreviewData === "function";
+  const canPushPreviewRelease = localPreview && typeof pushPreviewRelease === "function";
   const localLiveTest = local && liveTest && !localPreview;
   const usernameLogin = !demo && !liveTest
     && (preview ? localPreview : secure || ["127.0.0.1", "[::1]", "localhost"].includes(appUrl.hostname));
@@ -64,6 +65,10 @@ export function createRequestHandler({
 
       if (path.startsWith("/api/") && method !== "GET" && req.headers.origin !== origin) {
         throw new HttpError(403, "请从本站页面提交请求。");
+      }
+      if (method === "POST" && path === "/api/preview/release") {
+        if (!canPushPreviewRelease) throw new HttpError(404, "此功能仅在本机测试版中可用。");
+        return json(res, { tag: await pushPreviewRelease() });
       }
       if (method === "DELETE" && path === "/api/preview/site-data") {
         if (!canResetPreview) throw new HttpError(404, "此功能仅在本机测试版中可用。");
@@ -140,6 +145,7 @@ export function createRequestHandler({
         return json(res, {
           demo, legacyLogin,
           ...(canResetPreview ? { previewSiteReset: true } : {}),
+          ...(canPushPreviewRelease ? { previewReleasePush: true } : {}),
           providers: { qq: legacyLogin && Boolean(providers.qq), mua: legacyLogin && Boolean(providers.mua) },
           qqAvatar: Boolean(providers.qq) && !localPreview,
           usernameLoginOrigin: usernameLogin ? origin : null,

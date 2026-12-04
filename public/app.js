@@ -228,10 +228,28 @@ function renderHeader(view) {
     });
     account.append(login);
   }
+  if (session.previewReleasePush) {
+    const push = button("推送测试公告", "button secondary small");
+    push.addEventListener("click", () => void publishPreviewAnnouncement(push));
+    account.append(push);
+  }
   if (session.previewSiteReset) {
     const reset = button("重置测试站", "button secondary small");
     reset.addEventListener("click", showPreviewSiteReset);
     account.append(reset);
+  }
+}
+
+async function publishPreviewAnnouncement(control) {
+  control.disabled = true;
+  try {
+    const { tag } = await api("/api/preview/release", "POST");
+    if (session.viewer && map) await checkReleaseAnnouncement();
+    else notify("已推送测试公告 " + tag + "。登录或刷新后可查看。");
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    control.disabled = false;
   }
 }
 
