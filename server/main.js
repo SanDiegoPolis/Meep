@@ -42,7 +42,7 @@ const store = openStore(file, cities.get);
 if (demo) seedDemo(store);
 const server = createApp({
   store, cities, demo, preview, liveTest, legacyLogin, localEmailVerification, origin: url.origin,
-  latestRelease: createReleaseFeed(),
+  releaseFeed: createReleaseFeed(),
   timeZone: process.env.SITE_TIME_ZONE || "Asia/Shanghai",
   providers: preview ? previewProviders(url.origin) : localMode ? {} : createProviders(process.env),
   delivery,

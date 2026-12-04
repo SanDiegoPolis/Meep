@@ -86,31 +86,40 @@ async function checkReleaseAnnouncement(beforeDisplay) {
   const accountId = session.viewer?.id;
   if (!accountId || onboarding || dialog.open) return;
   try {
-    const { release } = await api("/api/releases/announcement", "POST");
-    if (!release || session.viewer?.id !== accountId) return;
+    const { releases } = await api("/api/releases/announcement", "POST");
+    if (!releases.length || session.viewer?.id !== accountId) return;
     await beforeDisplay?.();
-    if (session.viewer?.id === accountId) await showReleaseAnnouncement(release);
+    if (session.viewer?.id === accountId) await showReleaseAnnouncement(releases);
   } catch {
     // A temporary announcement failure should not interrupt the rest of the site.
   }
 }
 
-function showReleaseAnnouncement({ tag, notes, url }) {
+function showReleaseAnnouncement(releases) {
   const popup = el("dialog", "location-dialog release-preview");
   const title = el("h2", "", "面基地图更新了");
   title.id = "release-preview-title";
   popup.setAttribute("aria-labelledby", title.id);
-  const release = el("div", "release-preview-label");
-  release.append(el("span", "", "更新公告"), el("span", "badge", tag));
-  popup.append(release, title);
-  if (notes.length) {
-    const list = el("ul", "release-preview-notes");
-    for (const note of notes) list.append(el("li", "", note));
-    popup.append(list);
-  }
+  const track = el("div", "release-preview-pages");
+  const pages = releases.map(({ tag, notes }) => {
+    const page = el("section", "release-preview-page");
+    page.setAttribute("aria-label", "版本 " + tag);
+    const label = el("div", "release-preview-label");
+    label.append(el("span", "", "更新公告"), el("span", "badge", tag));
+    page.append(label);
+    if (notes.length) {
+      const list = el("ul", "release-preview-notes");
+      for (const note of notes) list.append(el("li", "", note));
+      page.append(list);
+    }
+    track.append(page);
+    return page;
+  });
+  popup.append(title, track);
+
   const actions = el("div", "dialog-actions");
   const details = el("a", "button secondary", "查看发布说明");
-  details.href = url;
+  details.href = releases[0].url;
   details.target = "_blank";
   details.rel = "noopener noreferrer";
   details.addEventListener("click", () => popup.close());
@@ -118,6 +127,45 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   dismiss.autofocus = true;
   dismiss.addEventListener("click", () => popup.close());
   actions.append(details, dismiss);
+
+  if (pages.length > 1) {
+    let active = 0;
+    const navigation = el("div", "release-preview-navigation");
+    const newer = button("←", "button secondary small");
+    const older = button("→", "button secondary small");
+    newer.setAttribute("aria-label", "查看较新的版本");
+    older.setAttribute("aria-label", "查看较旧的版本");
+    const count = el("span", "hint");
+    count.setAttribute("role", "status");
+    navigation.append(newer, count, older);
+    popup.append(navigation);
+    newer.addEventListener("click", () => turn(-1));
+    older.addEventListener("click", () => turn(1));
+    popup.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      turn(event.key === "ArrowLeft" ? -1 : 1);
+    });
+    track.addEventListener("scroll", () => {
+      if (track.clientWidth) update(Math.round(track.scrollLeft / track.clientWidth));
+    }, { passive: true });
+    update(0);
+
+    function turn(direction) {
+      const page = Math.max(0, Math.min(pages.length - 1, active + direction));
+      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      track.scrollTo({ left: page * track.clientWidth, behavior: reducedMotion ? "instant" : "smooth" });
+    }
+
+    function update(index) {
+      active = Math.max(0, Math.min(pages.length - 1, index));
+      for (const [position, page] of pages.entries()) page.setAttribute("aria-hidden", String(position !== active));
+      newer.disabled = active === 0;
+      older.disabled = active === pages.length - 1;
+      count.textContent = (active + 1) + " / " + pages.length;
+      details.href = releases[active].url;
+    }
+  }
   popup.append(actions);
   return new Promise((resolve) => {
     popup.addEventListener("close", () => {

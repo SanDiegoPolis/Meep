@@ -10,7 +10,7 @@ import { createVerification } from "./verification.js";
 export function createRequestHandler({
   store, cities, providers, geo, origin, timeZone, admins, delivery, assets,
   preview = false, liveTest = false, demo = false, legacyLogin = preview || liveTest,
-  localEmailVerification = false, resetPreviewData, pushPreviewRelease, clock = Date.now, latestRelease,
+  localEmailVerification = false, resetPreviewData, pushPreviewRelease, clock = Date.now, releaseFeed,
 }) {
   const today = calendar(timeZone);
   const secure = origin.startsWith("https:");
@@ -168,9 +168,13 @@ export function createRequestHandler({
       if (!context) throw new HttpError(401, "请先登录。");
 
       if (method === "POST" && path === "/api/releases/announcement") {
-        const release = await latestRelease?.();
-        const claimed = release && await store.claimReleaseAnnouncement(context.session.token_hash, release.tag, clock());
-        return json(res, { release: claimed ? release : null });
+        const available = await releaseFeed?.() ?? [];
+        if (!available.length) return json(res, { release: null, releases: [] });
+        const claimed = new Set(await store.claimReleaseAnnouncements(
+          context.session.token_hash, available.map(({ tag }) => tag), clock(),
+        ));
+        const releases = available.filter(({ tag }) => claimed.has(tag));
+        return json(res, { release: releases[0] ?? null, releases });
       }
       if (method === "POST" && path === "/api/logout") {
         pendingMuaEmails.delete(context.session.token_hash);
