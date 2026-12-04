@@ -8,7 +8,7 @@ const main = $("#main");
 const dialog = $("#location-dialog");
 let session;
 let map;
-let disposeProfile;
+let profilePage;
 let renderId = 0;
 let onboarding = false;
 let waitingForAnnouncement = false;
@@ -24,30 +24,41 @@ void boot();
 async function boot() {
   try {
     session = await readSession();
-    if (session.muaSchoolSuggestion && (!location.hash || location.hash === "#map")) {
-      history.replaceState(null, "", location.pathname + location.search + "#profile");
+    const url = new URL(location.href);
+    onboarding = Boolean(session.viewer && url.searchParams.get("welcome") === "1");
+    url.searchParams.delete("welcome");
+    if (onboarding || (session.muaSchoolSuggestion && (!url.hash || url.hash === "#map"))) {
+      url.hash = "profile";
     }
-    const auth = new URLSearchParams(location.search);
-    const binding = auth.get("binding");
-    const announcementFirst = Boolean(session.viewer && (
-      session.muaSchoolSuggestion || binding === "email" || binding === "merge" || auth.get("login") === "mua-email"
+    if (url.href !== location.href) history.replaceState(null, "", url.pathname + url.search + url.hash);
+    const binding = url.searchParams.get("binding");
+    waitingForAnnouncement = Boolean(session.viewer && (
+      session.muaSchoolSuggestion || binding === "email" || binding === "merge" || url.searchParams.get("login") === "mua-email"
     ));
-    waitingForAnnouncement = announcementFirst;
     await renderPage();
-    if (announcementFirst) {
-      await checkReleaseAnnouncement();
-      waitingForAnnouncement = false;
-      if (session.muaSchoolSuggestion && location.hash === "#profile") {
-        await renderPage({ focusSchoolSuggestion: true });
-      }
-    }
-    await showAuthResult();
-    if (!$(".school-suggestion", main)) {
-      if (announcementFirst) showLocationPrompt();
-      else showStartupNotices();
-    }
+    if (!onboarding) await showSignInNotices();
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
+  }
+}
+
+async function showSignInNotices() {
+  const announcementFirst = waitingForAnnouncement;
+  if (announcementFirst) {
+    await checkReleaseAnnouncement();
+    waitingForAnnouncement = false;
+    if (profilePage && session.muaSchoolSuggestion) {
+      const latest = await readSession();
+      if (latest.viewer?.id === session.viewer?.id) {
+        session.muaSchoolSuggestion = latest.muaSchoolSuggestion;
+        profilePage?.showSchoolSuggestion(session.muaSchoolSuggestion);
+      }
+    }
+  }
+  await showAuthResult();
+  if (!$(".school-suggestion", main)) {
+    if (announcementFirst) showLocationPrompt();
+    else showStartupNotices();
   }
 }
 
@@ -105,12 +116,12 @@ function showReleaseAnnouncement({ tag, notes, url }) {
   });
 }
 
-async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
+async function renderPage({ focusSchoolSuggestion = false } = {}) {
   const id = ++renderId;
   map?.dispose();
   map = null;
-  disposeProfile?.();
-  disposeProfile = undefined;
+  profilePage?.dispose();
+  profilePage = undefined;
   const requested = location.hash.slice(1);
   const viewer = session.viewer;
   const view = viewer && ["profile", "trips"].includes(requested) ? requested
@@ -121,9 +132,9 @@ async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
   document.title = "面基地图 · " + ({ map: "世界地图", profile: "个人资料", trips: "外出计划", admin: "管理面板" })[view];
   if (view === "map") {
     map = mountMap(main, session, loginDemo, resetSession, async (path, credentials) => {
-      await api(path, "POST", credentials);
-      await resetSession({ newMember: path === "/api/register/password" });
-      showStartupNotices();
+      const { newMember } = await api(path, "POST", credentials);
+      await resetSession({ newMember });
+      if (!onboarding) showStartupNotices();
     });
     return;
   }
@@ -131,7 +142,7 @@ async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
   try {
     const data = await api("/api/" + view);
     if (id !== renderId) return;
-    if (view === "profile") disposeProfile = renderProfile(main, data, session, (saved) => {
+    if (view === "profile") profilePage = renderProfile(main, data, session, (saved) => {
       if (viewer !== session.viewer) return;
       viewer.nickname = saved.profile.nickname;
       viewer.avatar = saved.avatar;
@@ -143,10 +154,9 @@ async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
       notify("资料已保存");
     }, {
       onboarding,
-      muaEmail,
       onContactMerge: confirmAccountMerge,
       focusSchoolSuggestion,
-      schoolSuggestion: waitingForAnnouncement ? null : session.muaSchoolSuggestion,
+      schoolSuggestion: onboarding || waitingForAnnouncement ? null : session.muaSchoolSuggestion,
       async onSchoolSuggestion(accepted, current) {
         const result = await api("/api/profile/school-suggestion", "POST", { accepted, current });
         if (viewer === session.viewer) {
@@ -157,7 +167,7 @@ async function renderPage({ muaEmail, focusSchoolSuggestion = false } = {}) {
       },
       onGuideEnd: () => {
         onboarding = false;
-        void checkReleaseAnnouncement();
+        void showSignInNotices().catch((error) => notify(error.message, true));
       },
     });
     else if (view === "trips") renderTrips(main, data, session.day, resetSession);
@@ -225,6 +235,7 @@ async function loginDemo(account, actions) {
 async function resetSession({ newMember = false } = {}) {
   session = await readSession();
   onboarding = newMember && Boolean(session.viewer);
+  waitingForAnnouncement = false;
   history.replaceState(null, "", onboarding ? "/#profile" : "/#map");
   await renderPage();
 }
@@ -317,7 +328,7 @@ async function offerMuaEmailBinding() {
     popup.showModal();
   });
   popup.remove();
-  if (popup.returnValue === "verify") await renderPage({ muaEmail: email });
+  if (popup.returnValue === "verify") profilePage?.showMuaEmailBinding?.(email);
 }
 
 function showLocationPrompt() {

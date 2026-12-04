@@ -82,8 +82,9 @@ export function createRequestHandler({
         const identifier = verification.verify(payload);
         const city = await geo.city(req);
         const signedAt = clock();
-        setSession(res, await store.signInVerified(identifier, city, signedAt, today(signedAt), token));
-        return json(res, { ok: true });
+        const signedIn = await store.signInVerifiedWithStatus(identifier, city, signedAt, today(signedAt), token);
+        setSession(res, signedIn.token);
+        return json(res, { ok: true, newMember: signedIn.newMember });
       }
       if (method === "POST" && (path === "/api/login/password" || path === "/api/register/password")) {
         if (secure && req.headers["x-forwarded-proto"] !== "https") {
@@ -96,7 +97,7 @@ export function createRequestHandler({
           const city = await geo.city(req);
           const signedAt = clock();
           setSession(res, await store.registerUsername(registration, city, signedAt, today(signedAt), token));
-          return json(res, { ok: true }, 201);
+          return json(res, { ok: true, newMember: true }, 201);
         }
         if (Object.hasOwn(credentials, "username")) {
           if (!usernameLogin) throw new HttpError(404, "用户名登录暂未启用。");
@@ -523,13 +524,19 @@ export function createRequestHandler({
       }
       const city = await geo.city(req);
       const signedAt = clock();
-      const newToken = await store.signIn(identity, city, signedAt, today(signedAt), previousToken);
+      const { token: newToken, newMember } = await store.signInWithStatus(identity, city, signedAt, today(signedAt), previousToken);
       rememberSchoolSuggestion(identity, digest(newToken), signedAt);
       setSession(res, newToken);
+      const next = new URL("/", origin);
       if (includeEmail && await rememberMuaEmail(identity, await store.getSession(newToken, signedAt))) {
-        return redirect(res, "/?login=mua-email#profile");
+        next.searchParams.set("login", "mua-email");
+        next.hash = "profile";
       }
-      return redirect(res, "/");
+      if (newMember) {
+        next.searchParams.set("welcome", "1");
+        next.hash = "profile";
+      }
+      return redirect(res, next.pathname + next.search + next.hash);
     } catch (error) {
       if (binding && error instanceof HttpError && error.status === 409) return result("conflict");
       console.warn("OAuth 登录失败", name, error instanceof HttpError ? error.message : error.name);

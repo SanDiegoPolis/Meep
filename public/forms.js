@@ -5,7 +5,7 @@ import { startProfileTour } from "./profile-tour.js";
 const clubRolePresets = ["社团创始人", "社长", "副社长", "团支书", "社团骨干", "社员", "部长"];
 
 export function renderProfile(main, data, session, onSaved, {
-  onboarding = false, onGuideEnd, muaEmail, focusSchoolSuggestion = false, schoolSuggestion, onSchoolSuggestion, onContactMerge,
+  onboarding = false, onGuideEnd, focusSchoolSuggestion = false, schoolSuggestion, onSchoolSuggestion, onContactMerge,
 } = {}) {
   const form = el("form");
   form.id = "profile-form";
@@ -136,9 +136,6 @@ export function renderProfile(main, data, session, onSaved, {
       roleGroup.append(field);
     } else {
       field.append(header, input);
-      if (key === "school" && schoolSuggestion && onSchoolSuggestion) {
-        field.append(schoolSuggestionField(input, schoolSuggestion, onSchoolSuggestion));
-      }
       if (key === "bio") field.classList.add("field-wide");
       details.append(field);
     }
@@ -232,14 +229,15 @@ export function renderProfile(main, data, session, onSaved, {
     }
   });
   const account = el("p", "hint account-key", "账号标识 " + data.accountKey);
-  const content = session.legacyLogin
-    ? [accountBindings(data.bindings, session, muaEmail, focusSchool, onContactMerge), form]
-    : [form];
+  const bindings = session.legacyLogin
+    ? accountBindings(data.bindings, session, focusSchool, onContactMerge) : null;
+  const content = bindings ? [bindings.section, form] : [form];
   main.replaceChildren(header, ...content, account, calendar.dialog);
+  showSchoolSuggestion(schoolSuggestion, focusSchoolSuggestion);
   if (onboarding) {
     const field = (name) => $("#profile-" + name, form)?.closest(".field");
     guide = startProfileTour([
-      [field("nickname"), "设置昵称", "可以沿用注册时的用户名，也可以改成大家熟悉的称呼。"],
+      [field("nickname"), "设置昵称", "可以保留当前昵称，也可以填一个大家熟悉的称呼。"],
       [field("school"), "填写学校", "填上学校名称，方便同校成员认出你。"],
       [field("bio"), "介绍自己", "写一句自我介绍，或者说说你感兴趣的活动。"],
       [residence.node, "选择常驻地", "搜索常驻城市并选中结果，也可以使用当前定位。"],
@@ -252,10 +250,19 @@ export function renderProfile(main, data, session, onSaved, {
         onGuideEnd?.();
       },
     });
-  } else if (focusSchoolSuggestion) {
-    focusSchool();
   }
-  return () => guide?.dispose();
+  return {
+    dispose: () => guide?.dispose(),
+    showSchoolSuggestion,
+    showMuaEmailBinding: bindings?.showMuaEmailBinding,
+  };
+
+  function showSchoolSuggestion(suggestion, focus = true) {
+    const input = $("#profile-school", form);
+    if (!input || !suggestion || !onSchoolSuggestion || $(".school-suggestion", details)) return;
+    input.closest(".field").append(schoolSuggestionField(input, suggestion, onSchoolSuggestion));
+    if (focus) focusSchool();
+  }
 
   function focusSchool() {
     const suggestion = $(".school-suggestion", details);
@@ -420,7 +427,7 @@ function schoolSuggestionField(input, { school, domain, current }, onAnswer) {
   }
 }
 
-function accountBindings(bindings, session, muaEmail, onEmailBound, onContactMerge) {
+function accountBindings(bindings, session, onEmailBound, onContactMerge) {
   const section = el("section", "panel account-bindings");
   section.innerHTML = `
     <div class="panel-heading"><h2>账号绑定</h2></div>
@@ -433,11 +440,13 @@ function accountBindings(bindings, session, muaEmail, onEmailBound, onContactMer
   const error = $(".binding-error", section);
   const canonical = location.origin === session.codeLogin.origin;
   render();
-  if (muaEmail) {
-    const emailButton = $('button[data-binding-channel="email"]:not(:disabled)', grid);
-    if (emailButton) showContactForm("email", "邮箱", emailButton, muaEmail);
-  }
-  return section;
+  return {
+    section,
+    showMuaEmailBinding(email) {
+      const emailButton = $('button[data-binding-channel="email"]:not(:disabled)', grid);
+      if (emailButton) showContactForm("email", "邮箱", emailButton, email);
+    },
+  };
 
   function showContactForm(channel, label, control, prefill) {
     const open = Boolean(prefill) || control.getAttribute("aria-expanded") !== "true";
