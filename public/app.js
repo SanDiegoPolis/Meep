@@ -11,7 +11,7 @@ let map;
 let profilePage;
 let renderId = 0;
 let onboarding = false;
-let waitingForAnnouncement = false;
+let waitingForSignInNotices = false;
 
 window.addEventListener("hashchange", () => {
   if (session && location.hash !== "#main") void renderPage();
@@ -24,59 +24,72 @@ void boot();
 async function boot() {
   try {
     session = await readSession();
-    const url = new URL(location.href);
-    onboarding = Boolean(session.viewer && url.searchParams.get("welcome") === "1");
-    url.searchParams.delete("welcome");
-    if (onboarding || (session.muaSchoolSuggestion && (!url.hash || url.hash === "#map"))) {
-      url.hash = "profile";
+    const destination = new URL(location.href);
+    if (!session.viewer) {
+      destination.searchParams.delete("welcome");
+      history.replaceState(null, "", destination.pathname + destination.search + destination.hash);
+      await renderPage();
+      await showAuthResult();
+      return;
     }
-    if (url.href !== location.href) history.replaceState(null, "", url.pathname + url.search + url.hash);
-    const binding = url.searchParams.get("binding");
-    waitingForAnnouncement = Boolean(session.viewer && (
-      session.muaSchoolSuggestion || binding === "email" || binding === "merge" || url.searchParams.get("login") === "mua-email"
-    ));
-    await renderPage();
-    if (!onboarding) await showSignInNotices();
+    const newMember = destination.searchParams.get("welcome") === "1";
+    const fromHome = !destination.hash || destination.hash === "#map";
+    const auth = destination.searchParams;
+    const oauthReturn = auth.has("binding") || auth.has("qqAvatar") || auth.get("login") === "mua-email";
+    if (newMember || oauthReturn || (session.muaSchoolSuggestion && fromHome)) destination.hash = "profile";
+    waitingForSignInNotices = Boolean(session.muaSchoolSuggestion || oauthReturn);
+    await enterSignedInPage(destination, { newMember, homeFirst: newMember || oauthReturn || fromHome });
   } catch {
     main.replaceChildren(el("p", "notice", "页面加载失败，请刷新后重试。"));
   }
 }
 
+async function enterSignedInPage(destination, { newMember = false, homeFirst = true } = {}) {
+  const viewer = session.viewer;
+  const home = new URL(destination);
+  home.hash = "map";
+  let homeRendered = false;
+  async function showHome() {
+    if (homeRendered && map && location.hash === "#map") return;
+    history.replaceState(null, "", home.pathname + home.search + home.hash);
+    await renderPage();
+    homeRendered = true;
+  }
+
+  if (homeFirst) await showHome();
+  await checkReleaseAnnouncement(showHome);
+  if (session.viewer !== viewer) return;
+
+  destination.searchParams.delete("welcome");
+  history.replaceState(null, "", destination.pathname + destination.search + destination.hash);
+  onboarding = newMember;
+  if (!map || (destination.hash && destination.hash !== "#map")) await renderPage();
+  if (!onboarding) await showSignInNotices();
+}
+
 async function showSignInNotices() {
-  const announcementFirst = waitingForAnnouncement;
-  if (announcementFirst) {
-    await checkReleaseAnnouncement();
-    waitingForAnnouncement = false;
+  const emailFormOpened = await showAuthResult();
+  if (waitingForSignInNotices) {
+    waitingForSignInNotices = false;
     if (profilePage && session.muaSchoolSuggestion) {
       const latest = await readSession();
       if (latest.viewer?.id === session.viewer?.id) {
         session.muaSchoolSuggestion = latest.muaSchoolSuggestion;
-        profilePage?.showSchoolSuggestion(session.muaSchoolSuggestion);
+        profilePage?.showSchoolSuggestion(session.muaSchoolSuggestion, !emailFormOpened);
       }
     }
   }
-  await showAuthResult();
-  if (!$(".school-suggestion", main)) {
-    if (announcementFirst) showLocationPrompt();
-    else showStartupNotices();
-  }
+  if (!$(".school-suggestion", main)) showLocationPrompt();
 }
 
-function showStartupNotices() {
-  showLocationPrompt();
-  void checkReleaseAnnouncement();
-}
-
-async function checkReleaseAnnouncement() {
+async function checkReleaseAnnouncement(beforeDisplay) {
   const accountId = session.viewer?.id;
-  if (!accountId || onboarding) return;
-  if (dialog.open) {
-    dialog.addEventListener("close", checkReleaseAnnouncement, { once: true });
-    return;
-  }
+  if (!accountId || onboarding || dialog.open) return;
   try {
     const { release } = await api("/api/releases/announcement", "POST");
-    if (release && session.viewer?.id === accountId) await showReleaseAnnouncement(release);
+    if (!release || session.viewer?.id !== accountId) return;
+    await beforeDisplay?.();
+    if (session.viewer?.id === accountId) await showReleaseAnnouncement(release);
   } catch {
     // A temporary announcement failure should not interrupt the rest of the site.
   }
@@ -133,8 +146,7 @@ async function renderPage({ focusSchoolSuggestion = false } = {}) {
   if (view === "map") {
     map = mountMap(main, session, loginDemo, resetSession, async (path, credentials) => {
       const { newMember } = await api(path, "POST", credentials);
-      await resetSession({ newMember });
-      if (!onboarding) showStartupNotices();
+      await resetSession({ signedIn: true, newMember });
     });
     return;
   }
@@ -156,7 +168,7 @@ async function renderPage({ focusSchoolSuggestion = false } = {}) {
       onboarding,
       onContactMerge: confirmAccountMerge,
       focusSchoolSuggestion,
-      schoolSuggestion: onboarding || waitingForAnnouncement ? null : session.muaSchoolSuggestion,
+      schoolSuggestion: onboarding || waitingForSignInNotices ? null : session.muaSchoolSuggestion,
       async onSchoolSuggestion(accepted, current) {
         const result = await api("/api/profile/school-suggestion", "POST", { accepted, current });
         if (viewer === session.viewer) {
@@ -223,8 +235,7 @@ async function loginDemo(account, actions) {
   buttons.forEach((control) => control.disabled = true);
   try {
     await api("/api/demo", "POST", { account });
-    await resetSession();
-    showStartupNotices();
+    await resetSession({ signedIn: true });
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -232,11 +243,16 @@ async function loginDemo(account, actions) {
   }
 }
 
-async function resetSession({ newMember = false } = {}) {
+async function resetSession({ signedIn = false, newMember = false } = {}) {
   session = await readSession();
-  onboarding = newMember && Boolean(session.viewer);
-  waitingForAnnouncement = false;
-  history.replaceState(null, "", onboarding ? "/#profile" : "/#map");
+  onboarding = false;
+  waitingForSignInNotices = false;
+  if (signedIn && session.viewer) {
+    const destination = new URL(newMember ? "/?welcome=1#profile" : "/#map", location.origin);
+    await enterSignedInPage(destination, { newMember });
+    return;
+  }
+  history.replaceState(null, "", "/#map");
   await renderPage();
 }
 
@@ -251,8 +267,7 @@ async function confirmAccountMerge() {
   session = await readSession();
   await renderPage({ focusSchoolSuggestion: true });
   notify("账号已合并");
-  if (preview.provider === "mua") await offerMuaEmailBinding();
-  return true;
+  return preview.provider;
 }
 
 async function showAuthResult() {
@@ -262,24 +277,18 @@ async function showAuthResult() {
   const login = query.get("login");
   const code = binding || sync || login;
   if (!code) return;
-  if (binding === "merge") {
+  if (binding === "merge" || binding === "email" || login === "mua-email") {
+    let emailFormOpened = false;
     try {
-      await confirmAccountMerge();
+      if (binding === "email") notify("MUA 已绑定");
+      if (binding !== "merge" || await confirmAccountMerge() === "mua") {
+        emailFormOpened = await offerMuaEmailBinding();
+      }
     } catch (error) {
       notify(error.message, true);
     }
     history.replaceState(null, "", location.pathname + location.hash);
-    return;
-  }
-  if (binding === "email" || login === "mua-email") {
-    if (binding === "email") notify("MUA 已绑定");
-    try {
-      await offerMuaEmailBinding();
-    } catch (error) {
-      notify(error.message, true);
-    }
-    history.replaceState(null, "", location.pathname + location.hash);
-    return;
+    return emailFormOpened;
   }
   const messages = binding ? {
     ok: "账号已绑定",
@@ -306,7 +315,7 @@ async function showAuthResult() {
 
 async function offerMuaEmailBinding() {
   const { email } = await api("/api/bindings/mua/email/claim", "POST");
-  if (!email) return;
+  if (!email) return false;
 
   const popup = el("dialog", "location-dialog");
   const title = el("h2", "", "同时绑定 MUA 注册邮箱？");
@@ -328,7 +337,7 @@ async function offerMuaEmailBinding() {
     popup.showModal();
   });
   popup.remove();
-  if (popup.returnValue === "verify") profilePage?.showMuaEmailBinding?.(email);
+  return popup.returnValue === "verify" && Boolean(profilePage?.showMuaEmailBinding?.(email));
 }
 
 function showLocationPrompt() {
